@@ -1,10 +1,46 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 )
+
+//go:embed product_version.json
+var productVersionJSON []byte
+
+type productMetadata struct {
+	Version string `json:"version"`
+	Title   string `json:"title"`
+	Description string `json:"description"`
+}
+
+var currentProductMetadata = loadProductMetadata()
+
+func loadProductMetadata() productMetadata {
+	var metadata productMetadata
+	if err := json.Unmarshal(productVersionJSON, &metadata); err != nil {
+		panic(fmt.Errorf("parse embedded product_version.json: %w", err))
+	}
+
+	metadata.Version = strings.TrimSpace(metadata.Version)
+	metadata.Version = strings.TrimPrefix(strings.TrimPrefix(metadata.Version, "v"), "V")
+	metadata.Title = strings.TrimSpace(metadata.Title)
+	metadata.Description = strings.TrimSpace(metadata.Description)
+	if metadata.Version == "" {
+		panic("product_version.json: version is required")
+	}
+	if metadata.Title == "" {
+		panic("product_version.json: title is required")
+	}
+	if metadata.Description == "" {
+		panic("product_version.json: description is required")
+	}
+
+	return metadata
+}
 
 const swaggerUIHTML = `<!DOCTYPE html>
 <html lang="en">
@@ -41,7 +77,7 @@ const swaggerUIHTML = `<!DOCTYPE html>
       <strong>go-flowAPI</strong> — Unified Artifact CRUD, File Upload, Pipeline Execution &amp; Telemetry API
     </div>
     <div>
-      Authenticate via <strong>Authorize</strong> using BasicAuth credentials from <code>dbo.flow_api_users</code>
+      Authenticate via <strong>Authorize</strong> using BasicAuth credentials from <code>{{TABLE_API_USERS}}</code>
     </div>
   </div>
   <div id="swagger-ui"></div>
@@ -88,7 +124,8 @@ func (s *APIServer) handleSwaggerUI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// Allow Swagger UI assets from unpkg CDN while keeping framing disabled
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(swaggerUIHTML))
+		renderedHTML := strings.ReplaceAll(swaggerUIHTML, "{{TABLE_API_USERS}}", TableAPIUsers)
+		_, _ = w.Write([]byte(renderedHTML))
 		return
 	}
 
@@ -284,7 +321,7 @@ func buildArtifactItemPathItem(paramRef, idSuffix, targetDesc, delKey string, de
 					"properties": map[string]any{
 						"deleted": oaiProp("boolean", "", true),
 						"type":    oaiProp("string", "", "pipeline"),
-						delKey:    oaiProp( map[bool]string{true: "integer", false: "string"}[delKey == "id"], "", delExample),
+						delKey:    oaiProp(map[bool]string{true: "integer", false: "string"}[delKey == "id"], "", delExample),
 					},
 				}),
 			}, "401", "403", "404"),
@@ -308,6 +345,11 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 		} else {
 			serverURL = "http://" + addr
 		}
+	}
+
+	activeSchema := DefaultSchema
+	if activeSchema == "" {
+		activeSchema = "(none)"
 	}
 
 	typeAndIDParams := []map[string]any{
@@ -337,21 +379,32 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 	return map[string]any{
 		"openapi": "3.0.3",
 		"info": map[string]any{
-			"title":   "go-flowAPI — CRUD, File Upload, Execution & Telemetry API",
-			"version": "1.3.2",
-			"description": "Unified REST API for managing `go-flow` database artifacts (`pipeline`, `options`, `config`), " +
-				"uploading XML/JSON files to the database, executing and validating pipelines (with full CLI/Builder parity, " +
-				"live SSE streaming, and `node_output` logging), and querying execution & API audit telemetry.\n\n" +
-				"### Authentication, Role Permissions & Default Strict Pipeline ACLs\n" +
-				"All `/api/v1/*` endpoints require HTTP Basic Authentication (or Windows/AD header resolution) against `dbo.flow_api_users` (`TableAPIUsers`). " +
-				"By default (`-strict-acl=true`), **all non-admin (`non-\"all\"`) accounts have zero pipeline access unless granted via explicit `allow` rules in `dbo.flow_pipeline_acl`**.\n\n" +
-				"| Permission Role | Capabilities |\n" +
-				"| :--- | :--- |\n" +
-				"| `scoped` | Zero global permissions — strictly governed by granular per-pipeline and per-pipeline-group ACL rules in `dbo.flow_pipeline_acl` |\n" +
-				"| `execution-only` | Non-pipeline read/crypto/log access plus pipeline execution/validation when granted via `dbo.flow_pipeline_acl` (or globally if `-strict-acl=false` opt-out is set) |\n" +
-				"| `read-only` | Read/list/export `config`/`options` artifacts, query run/event/audit logs, and read pipelines granted via `dbo.flow_pipeline_acl` (or all pipelines if `-strict-acl=false`) |\n" +
-				"| `write` / `upload` | Upload/CRUD `config`/`options` artifacts and manage pipelines granted via `dbo.flow_pipeline_acl` (or all pipelines if `-strict-acl=false`) |\n" +
-				"| `all` | Full administrative access to all endpoints including `/api/v1/users`, `/api/v1/groups`, `/api/v1/pipeline-groups`, `/api/v1/acls`, and `/api/v1/db/test` |",
+			"title":   currentProductMetadata.Title,
+			"version": currentProductMetadata.Version,
+			"description": fmt.Sprintf(
+				"`%s`\n\nUnified REST API for managing `go-flow` database artifacts (`pipeline`, `options`, `config`), "+
+					"uploading XML/JSON files to the database, executing and validating pipelines (with full CLI/Builder parity, "+
+					"live SSE streaming, and `node_output` logging), and querying execution & API audit telemetry.\n\n"+
+					"**Active Default Schema:** `%s`\n\n"+
+					"### Authentication, Role Permissions & Default Strict Pipeline ACLs\n"+
+					"All `/api/v1/*` endpoints require HTTP Basic Authentication (or Windows/AD header resolution) against `%s` (`TableAPIUsers`). "+
+					"By default (`-strict-acl=true`), **all non-admin (`non-\"all\"`) accounts have zero pipeline access unless granted via explicit `allow` rules in `%s`**.\n\n"+
+					"| Permission Role | Capabilities |\n"+
+					"| :--- | :--- |\n"+
+					"| `scoped` | Zero global permissions — strictly governed by granular per-pipeline and per-pipeline-group ACL rules in `%s` |\n"+
+					"| `execution-only` | Non-pipeline read/crypto/log access plus pipeline execution/validation when granted via `%s` (or globally if `-strict-acl=false` opt-out is set) |\n"+
+					"| `read-only` | Read/list/export `config`/`options` artifacts, query run/event/audit logs, and read pipelines granted via `%s` (or all pipelines if `-strict-acl=false`) |\n"+
+					"| `write` / `upload` | Upload/CRUD `config`/`options` artifacts and manage pipelines granted via `%s` (or all pipelines if `-strict-acl=false`) |\n"+
+					"| `all` | Full administrative access to all endpoints including `/api/v1/users`, `/api/v1/groups`, `/api/v1/pipeline-groups`, `/api/v1/acls`, and `/api/v1/db/test` |",
+				currentProductMetadata.Description,
+				activeSchema,
+				TableAPIUsers,
+				TablePipelineACL,
+				TablePipelineACL,
+				TablePipelineACL,
+				TablePipelineACL,
+				TablePipelineACL,
+			),
 		},
 		"servers": []map[string]any{
 			{"url": serverURL, "description": "Active go-flowAPI Server"},
@@ -436,7 +489,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"get": buildOAIOp(oaiOpSpec{
 					tag:         "Templates",
 					summary:     "List reusable pipeline, options, or config templates",
-					description: "Returns templates owned by the authenticated user by default. Users with `template-viewer`, `template-admin`, or `all` permission see templates from all authors (optionally filtered by `?owner=`).",
+					description: fmt.Sprintf("Returns templates stored in `%s` owned by the authenticated user by default. Users with `template-viewer`, `template-admin`, or `all` permission see templates from all authors (optionally filtered by `?owner=`).", TableTemplateContent),
 					operationID: "listTemplates",
 					params: []map[string]any{
 						oaiQueryParam("type", "string", "Optional template type filter (`pipeline`, `options`, or `config`)", nil),
@@ -453,7 +506,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"post": buildOAIOp(oaiOpSpec{
 					tag:         "Templates",
 					summary:     "Create a new template",
-					description: "Saves a `pipeline`, `options`, or `config` XML document as a reusable template authored by the authenticated user. Requires `write`, `upload`, `template-admin`, or `all` permission.",
+					description: fmt.Sprintf("Saves a `pipeline`, `options`, or `config` XML document into `%s` as a reusable template authored by the authenticated user. Requires `write`, `upload`, `template-admin`, or `all` permission.", TableTemplateContent),
 					operationID: "createTemplate",
 					body:        oaiJSONBody("#/components/schemas/UpsertTemplateRequest", true),
 					responses: oaiWithCommonResponses(map[string]any{
@@ -524,11 +577,11 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"post": buildOAIOp(oaiOpSpec{
 					tag:         "Execution",
 					summary:     "Execute an artifact synchronously by artifact type and database table ID",
-					description: "Executes an artifact stored in `TablePipelineContent` (`type=pipeline`), `TableOptionsContent` (`type=options`), or `TableConfigContent` (`type=config`) by its database primary key `ID`. Optional overrides (`vars`, `config`, `node_output`, `format`, `preflight`, `secure_key`) can be passed via JSON request body or query parameters. Also available at `/api/v1/execution/{type}/{id}`. Requires `execution-only` or `all` permission.",
+					description: fmt.Sprintf("Executes an artifact stored in `%s` (`type=pipeline`), `%s` (`type=options`), or `%s` (`type=config`) by its database primary key `ID`. Optional overrides (`vars`, `config`, `node_output`, `format`, `preflight`, `secure_key`) can be passed via JSON request body or query parameters. Also available at `/api/v1/execution/{type}/{id}`. Requires `execution-only` or `all` permission.", TablePipelineContent, TableOptionsContent, TableConfigContent),
 					operationID: "executeByArtifactTypeAndID",
 					params: append(append([]map[string]any{}, typeAndIDParams...),
 						oaiQueryParam("vars", "string", "Optional comma-separated KEY=VALUE variable overrides", nil),
-						oaiQueryParam("node_output", "boolean", "Persist per-node stdout/results in `pipeline_events.node_output`", false),
+						oaiQueryParam("node_output", "boolean", fmt.Sprintf("Persist per-node stdout/results in `%s.node_output`", TablePipelineEvents), false),
 						oaiQueryParam("preflight", "boolean", "Execute preflight nodes instead of flow nodes", false),
 					),
 					body:      oaiJSONBody("#/components/schemas/ExecutionRequest", false),
@@ -549,7 +602,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"post": buildOAIOp(oaiOpSpec{
 					tag:         "Execution",
 					summary:     "Stream execution (SSE) by artifact type and database table ID (POST)",
-					description: "Executes an artifact stored in `TablePipelineContent` (`pipeline`), `TableOptionsContent` (`options`), or `TableConfigContent` (`config`) by its database primary key `ID` and streams real-time `node_event` and `done` Server-Sent Events (`text/event-stream`). Also available at `/api/v1/execute/{type}/{id}/stream` and `/api/v1/execution/stream/{type}/{id}`. Requires `execution-only` or `all` permission.",
+					description: fmt.Sprintf("Executes an artifact stored in `%s` (`pipeline`), `%s` (`options`), or `%s` (`config`) by its database primary key `ID` and streams real-time `node_event` and `done` Server-Sent Events (`text/event-stream`). Also available at `/api/v1/execute/{type}/{id}/stream` and `/api/v1/execution/stream/{type}/{id}`. Requires `execution-only` or `all` permission.", TablePipelineContent, TableOptionsContent, TableConfigContent),
 					operationID: "executeStreamByArtifactTypeAndIDPost",
 					params:      typeAndIDParams,
 					body:        oaiJSONBody("#/components/schemas/ExecutionRequest", false),
@@ -562,7 +615,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 					operationID: "executeStreamByArtifactTypeAndIDGet",
 					params: append(append([]map[string]any{}, typeAndIDParams...),
 						oaiQueryParam("vars", "string", "Optional comma-separated KEY=VALUE variable overrides", nil),
-						oaiQueryParam("node_output", "boolean", "Persist per-node stdout/results in `pipeline_events.node_output`", false),
+						oaiQueryParam("node_output", "boolean", fmt.Sprintf("Persist per-node stdout/results in `%s.node_output`", TablePipelineEvents), false),
 					),
 					responses: sseRespMap(),
 				}),
@@ -581,7 +634,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"post": buildOAIOp(oaiOpSpec{
 					tag:         "Execution",
 					summary:     "Validate an artifact by artifact type and database table ID",
-					description: "Validates an artifact stored in `TablePipelineContent` (`pipeline`), `TableOptionsContent` (`options`), or `TableConfigContent` (`config`) by its database primary key `ID` without executing nodes. Requires `execution-only` or `all` permission.",
+					description: fmt.Sprintf("Validates an artifact stored in `%s` (`pipeline`), `%s` (`options`), or `%s` (`config`) by its database primary key `ID` without executing nodes. Requires `execution-only` or `all` permission.", TablePipelineContent, TableOptionsContent, TableConfigContent),
 					operationID: "validateByArtifactTypeAndID",
 					params:      typeAndIDParams,
 					body:        oaiJSONBody("#/components/schemas/ExecutionRequest", false),
@@ -600,7 +653,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"get": buildOAIOp(oaiOpSpec{
 					tag:         "Users",
 					summary:     "List all BasicAuth API users",
-					description: "Lists all users in `TableAPIUsers` (`dbo.flow_api_users`) without password hashes. Requires `all` permission.",
+					description: fmt.Sprintf("Lists all users in `%s` (`TableAPIUsers`) without password hashes. Requires `all` permission.", TableAPIUsers),
 					operationID: "listUsers",
 					responses: oaiWithCommonResponses(map[string]any{
 						"200": oaiJSONResp("List of API users", map[string]any{
@@ -615,7 +668,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"post": buildOAIOp(oaiOpSpec{
 					tag:         "Users",
 					summary:     "Create or update a BasicAuth API user",
-					description: "Creates or updates a user in `TableAPIUsers` (`dbo.flow_api_users`). Plaintext passwords are automatically hashed with bcrypt before storage. Requires `all` permission.",
+					description: fmt.Sprintf("Creates or updates a user in `%s` (`TableAPIUsers`). Plaintext passwords are automatically hashed with bcrypt before storage. Requires `all` permission.", TableAPIUsers),
 					operationID: "upsertUser",
 					body:        oaiJSONBody("#/components/schemas/UpsertUserRequest", true),
 					responses: oaiWithCommonResponses(map[string]any{
@@ -627,7 +680,7 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 				"delete": buildOAIOp(oaiOpSpec{
 					tag:         "Users",
 					summary:     "Delete a BasicAuth API user",
-					description: "Deletes a user from `TableAPIUsers` (`dbo.flow_api_users`). Requires `all` permission.",
+					description: fmt.Sprintf("Deletes a user from `%s` (`TableAPIUsers`). Requires `all` permission.", TableAPIUsers),
 					operationID: "deleteUser",
 					params: []map[string]any{
 						{
@@ -649,18 +702,18 @@ func (s *APIServer) BuildOpenAPISpec(r *http.Request) map[string]any {
 					}, "401", "403", "404"),
 				}),
 			},
-			"/api/v1/groups":                        buildGroupsCollectionPathItem(),
-			"/api/v1/groups/{name}":                 buildGroupItemPathItem(),
-			"/api/v1/groups/{name}/members":         buildGroupMembersPathItem(),
-			"/api/v1/groups/{name}/members/{username}": buildGroupMemberItemPathItem(),
-			"/api/v1/pipeline-groups":               buildPipelineGroupsCollectionPathItem(),
-			"/api/v1/pipeline-groups/{name}":        buildPipelineGroupItemPathItem(),
-			"/api/v1/pipeline-groups/{name}/pipelines": buildPipelineGroupMembersPathItem(),
+			"/api/v1/groups":                                      buildGroupsCollectionPathItem(),
+			"/api/v1/groups/{name}":                               buildGroupItemPathItem(),
+			"/api/v1/groups/{name}/members":                       buildGroupMembersPathItem(),
+			"/api/v1/groups/{name}/members/{username}":            buildGroupMemberItemPathItem(),
+			"/api/v1/pipeline-groups":                             buildPipelineGroupsCollectionPathItem(),
+			"/api/v1/pipeline-groups/{name}":                      buildPipelineGroupItemPathItem(),
+			"/api/v1/pipeline-groups/{name}/pipelines":            buildPipelineGroupMembersPathItem(),
 			"/api/v1/pipeline-groups/{name}/pipelines/{pipeline}": buildPipelineGroupMemberItemPathItem(),
-			"/api/v1/acls":                          buildACLsCollectionPathItem(),
-			"/api/v1/acls/{id}":                     buildACLItemPathItem(),
-			"/api/v1/permissions/effective":         buildEffectivePermissionsPathItem("getEffectivePermissions"),
-			"/api/v1/me/permissions":                buildEffectivePermissionsPathItem("getMyEffectivePermissions"),
+			"/api/v1/acls":                                        buildACLsCollectionPathItem(),
+			"/api/v1/acls/{id}":                                   buildACLItemPathItem(),
+			"/api/v1/permissions/effective":                       buildEffectivePermissionsPathItem("getEffectivePermissions"),
+			"/api/v1/me/permissions":                              buildEffectivePermissionsPathItem("getMyEffectivePermissions"),
 		},
 		"components": buildOpenAPIComponents(),
 	}
@@ -677,7 +730,7 @@ func buildOpenAPIComponents() map[string]any {
 			"basicAuth": map[string]any{
 				"type":        "http",
 				"scheme":      "basic",
-				"description": "HTTP Basic Authentication backed by `dbo.flow_api_users` (`TableAPIUsers`).",
+				"description": fmt.Sprintf("HTTP Basic Authentication backed by `%s` (`TableAPIUsers`).", TableAPIUsers),
 			},
 		},
 		"parameters": map[string]any{
@@ -699,7 +752,7 @@ func buildOpenAPIComponents() map[string]any {
 				"name":        "id",
 				"in":          "path",
 				"required":    true,
-				"description": "Database table primary key `ID` (`INT` / `BIGINT`) in `TablePipelineContent`, `TableOptionsContent`, or `TableConfigContent`",
+				"description": fmt.Sprintf("Database table primary key `ID` (`INT` / `BIGINT`) in `%s`, `%s`, or `%s`", TablePipelineContent, TableOptionsContent, TableConfigContent),
 				"schema":      map[string]any{"type": "integer", "minimum": 1, "example": 1},
 			},
 		},
@@ -773,9 +826,9 @@ func buildOpenAPIComponents() map[string]any {
 				"properties": map[string]any{
 					"artifact_type":    oaiEnumProp("string", artifactTypes, nil, "Target artifact type when executing by `id` (`pipeline`, `options`, or `config`)", nil),
 					"id":               oaiProp("integer", "Database table primary key `ID` for the specified `artifact_type`", 1),
-					"pipeline_id":      oaiProp("integer", "Database table primary key `ID` in `TablePipelineContent` (`dbo.flow_pipeline_content`)", nil),
-					"options_id":       oaiProp("integer", "Database table primary key `ID` in `TableOptionsContent` (`dbo.flow_options_content`)", nil),
-					"config_id":        oaiProp("integer", "Database table primary key `ID` in `TableConfigContent` (`dbo.flow_config_content`)", nil),
+					"pipeline_id":      oaiProp("integer", fmt.Sprintf("Database table primary key `ID` in `%s`", TablePipelineContent), nil),
+					"options_id":       oaiProp("integer", fmt.Sprintf("Database table primary key `ID` in `%s`", TableOptionsContent), nil),
+					"config_id":        oaiProp("integer", fmt.Sprintf("Database table primary key `ID` in `%s`", TableConfigContent), nil),
 					"file":             oaiProp("string", "Database artifact name (`daily_etl`, `db:daily_etl`, `id:1`), structured SQL URI (`sql://<driver>@<dsn>#table=<schema.table>[&column=<col>&key_col=<col>&key=<val>]`), or confined local file path", "daily_etl"),
 					"file_xml":         oaiProp("string", "Inline pipeline XML (alternative to `file` / `pipeline_id`)", nil),
 					"config":           oaiProp("string", "Database config artifact name (`id:1` or name), structured `sql://` URI, or confined local file path", nil),
@@ -792,7 +845,7 @@ func buildOpenAPIComponents() map[string]any {
 					"gopath":           oaiProp("string", "", nil),
 					"xslt":             oaiProp("string", "XSLT stylesheet artifact name or confined local file path", nil),
 					"out":              oaiProp("string", "Optional confined local output file path for XSLT transformation", nil),
-					"node_output":      oaiBoolProp(false, "Persist redacted & truncated (64 KB) per-node output into `pipeline_events.node_output`"),
+					"node_output":      oaiBoolProp(false, fmt.Sprintf("Persist redacted & truncated (64 KB) per-node output into `%s.node_output`", TablePipelineEvents)),
 					"encrypted":        oaiBoolProp(false, ""),
 					"secure_key":       oaiProp("string", "", nil),
 					"key_file":         oaiProp("string", "Optional confined local file path containing decryption passphrase", nil),
@@ -908,9 +961,9 @@ func buildOpenAPIComponents() map[string]any {
 					"groups":      map[string]any{"type": "array", "items": oaiProp("string", "", "finance_ops"), "description": "Optional API user groups to assign"},
 				},
 			},
-			"APIGroup":              buildOAIObjectSchema(nil, buildAPIGroupProps(true)),
-			"UpsertAPIGroupRequest": buildOAIObjectSchema([]string{"name"}, buildAPIGroupProps(false)),
-			"PipelineGroup":         buildOAIObjectSchema(nil, buildPipelineGroupProps(true)),
+			"APIGroup":                   buildOAIObjectSchema(nil, buildAPIGroupProps(true)),
+			"UpsertAPIGroupRequest":      buildOAIObjectSchema([]string{"name"}, buildAPIGroupProps(false)),
+			"PipelineGroup":              buildOAIObjectSchema(nil, buildPipelineGroupProps(true)),
 			"UpsertPipelineGroupRequest": buildOAIObjectSchema([]string{"name"}, buildPipelineGroupProps(false)),
 			"PipelineACL":                buildOAIObjectSchema(nil, buildPipelineACLProps(true)),
 			"UpsertPipelineACLRequest":   buildOAIObjectSchema([]string{"principal_type", "principal_name", "target_type", "permissions"}, buildPipelineACLProps(false)),
@@ -1000,7 +1053,7 @@ func buildUploadPathItem(operationID string) map[string]any {
 		"post": buildOAIOp(oaiOpSpec{
 			tag:         "Upload",
 			summary:     "Upload an XML file into the database (multipart/form-data or raw body)",
-			description: "Uploads a `pipeline`, `options`, or `config` XML file into its configured database table (`TablePipelineContent`, `TableOptionsContent`, or `TableConfigContent`), automatically handling UTF-8 BOM / UTF-16LE / UTF-16BE decoding and optional encryption. For `pipeline` uploads, enforces granular `create` (new pipeline) or `update` (existing pipeline) permissions.",
+			description: fmt.Sprintf("Uploads a `pipeline`, `options`, or `config` XML file into its configured database table (`%s`, `%s`, or `%s`), automatically handling UTF-8 BOM / UTF-16LE / UTF-16BE decoding and optional encryption. For `pipeline` uploads, enforces granular `create` (new pipeline) or `update` (existing pipeline) permissions.", TablePipelineContent, TableOptionsContent, TableConfigContent),
 			operationID: operationID,
 			params: []map[string]any{
 				oaiRef("#/components/parameters/ArtifactTypeParam"),
@@ -1064,7 +1117,7 @@ func buildRunsPathItem(operationID string) map[string]any {
 	return buildListQueryPathItem(
 		operationID,
 		"Query pipeline execution run summaries",
-		"Queries `TablePipelineRuns` (`dbo.pipeline_runs`). Requires `read-only` or `all` permission.",
+		fmt.Sprintf("Queries `TablePipelineRuns` (`%s`). Requires `read-only` or `all` permission.", TablePipelineRuns),
 		"Pipeline run summaries",
 		"runs",
 		"#/components/schemas/RunSummaryRecord",
@@ -1079,7 +1132,7 @@ func buildEventsPathItem(operationID string) map[string]any {
 	return buildListQueryPathItem(
 		operationID,
 		"Query per-node pipeline execution events and node_output",
-		"Queries `TablePipelineEvents` (`dbo.pipeline_events`), including `node_output` when `node_output=true` was enabled on execution. Requires `read-only` or `all` permission.",
+		fmt.Sprintf("Queries `TablePipelineEvents` (`%s`), including `node_output` when `node_output=true` was enabled on execution. Requires `read-only` or `all` permission.", TablePipelineEvents),
 		"Pipeline execution events",
 		"events",
 		"#/components/schemas/PipelineEventRecord",
@@ -1094,7 +1147,7 @@ func buildAuditPathItem(operationID string) map[string]any {
 	return buildListQueryPathItem(
 		operationID,
 		"Query API audit events",
-		"Queries `TableAPIAuditEvents` (`dbo.flow_api_events`) for CRUD, upload, authentication, user management, and execution audit logs. Requires `read-only` or `all` permission.",
+		fmt.Sprintf("Queries `TableAPIAuditEvents` (`%s`) for CRUD, upload, authentication, user management, and execution audit logs. Requires `read-only` or `all` permission.", TableAPIAuditEvents),
 		"API audit trail events",
 		"api_events",
 		"#/components/schemas/APIAuditEvent",
@@ -1245,20 +1298,20 @@ type oaiNamedGroupDocSpec struct {
 	memDelRespKey    string
 }
 
-var (
-	apiGroupDocSpec = oaiNamedGroupDocSpec{
+func getAPIGroupDocSpec() oaiNamedGroupDocSpec {
+	return oaiNamedGroupDocSpec{
 		paramDesc:        "Group name",
 		groupExample:     "finance_ops",
 		itemSchemaRef:    oaiSchemaRefAPIGroup,
 		upsertSchemaRef:  "#/components/schemas/UpsertAPIGroupRequest",
 		collectionKey:    "groups",
 		listSummary:      "List all API user groups",
-		listDesc:         "Lists all user groups in `TableAPIGroups` (`dbo.flow_api_groups`) and their members. Requires `all` permission.",
+		listDesc:         fmt.Sprintf("Lists all user groups in `%s` (`TableAPIGroups`) and their members. Requires `all` permission.", TableAPIGroups),
 		listOpID:         "listGroups",
 		listRespDesc:     "List of API user groups",
 		listErrCodes:     []string{"401", "403"},
 		postSummary:      "Create or update an API user group",
-		postDesc:         "Creates or updates a user group in `TableAPIGroups` (`dbo.flow_api_groups`) and optionally assigns initial members. Requires `all` permission.",
+		postDesc:         fmt.Sprintf("Creates or updates a user group in `%s` (`TableAPIGroups`) and optionally assigns initial members. Requires `all` permission.", TableAPIGroups),
 		postOpID:         "upsertGroup",
 		postRespDesc:     "Group created or updated",
 		getSummary:       "Get an API user group by name",
@@ -1280,33 +1333,35 @@ var (
 		memListKey:       "members",
 		memExample:       "alice",
 		memAddSummary:    "Add member(s) to an API user group",
-		memAddDesc:       "Adds `username` and/or `usernames` (`members`) to `TableAPIUserGroups`. Requires `all` permission.",
+		memAddDesc:       fmt.Sprintf("Adds `username` and/or `usernames` (`members`) to `%s`. Requires `all` permission.", TableAPIUserGroups),
 		memAddOpID:       "addGroupMembers",
 		memSingleKey:     "username",
 		memPluralKey:     "usernames",
 		memPluralExample: "bob",
 		memDelSummary:    "Remove a user from an API user group",
-		memDelDesc:       "Removes a username from `TableAPIUserGroups`. Requires `all` permission.",
+		memDelDesc:       fmt.Sprintf("Removes a username from `%s`. Requires `all` permission.", TableAPIUserGroups),
 		memDelOpID:       "removeGroupMember",
 		memDelParamName:  "username",
 		memDelParamDesc:  "Username to remove",
 		memDelRespDesc:   "Member removed",
 		memDelRespKey:    "username",
 	}
+}
 
-	pipelineGroupDocSpec = oaiNamedGroupDocSpec{
+func getPipelineGroupDocSpec() oaiNamedGroupDocSpec {
+	return oaiNamedGroupDocSpec{
 		paramDesc:        "Pipeline group name",
 		groupExample:     "finance_pipelines",
 		itemSchemaRef:    oaiSchemaRefPipelineGroup,
 		upsertSchemaRef:  "#/components/schemas/UpsertPipelineGroupRequest",
 		collectionKey:    "pipeline_groups",
 		listSummary:      "List pipeline groups",
-		listDesc:         "Lists pipeline groups in `TablePipelineGroups` (`dbo.flow_pipeline_groups`). Non-admin users receive groups containing at least one readable pipeline or creatable group.",
+		listDesc:         fmt.Sprintf("Lists pipeline groups in `%s` (`TablePipelineGroups`). Non-admin users receive groups containing at least one readable pipeline or creatable group.", TablePipelineGroups),
 		listOpID:         "listPipelineGroups",
 		listRespDesc:     "List of pipeline groups",
 		listErrCodes:     []string{"401"},
 		postSummary:      "Create or update a pipeline group",
-		postDesc:         "Creates or updates a pipeline group in `TablePipelineGroups` with optional `name_pattern` glob (e.g. `fin_*`) and explicit `pipelines` list. Requires `all` permission.",
+		postDesc:         fmt.Sprintf("Creates or updates a pipeline group in `%s` with optional `name_pattern` glob (e.g. `fin_*`) and explicit `pipelines` list. Requires `all` permission.", TablePipelineGroups),
 		postOpID:         "upsertPipelineGroup",
 		postRespDesc:     "Pipeline group created or updated",
 		getSummary:       "Get a pipeline group by name",
@@ -1328,20 +1383,20 @@ var (
 		memListKey:       "pipelines",
 		memExample:       "fin_daily_gl",
 		memAddSummary:    "Assign pipeline(s) to a pipeline group",
-		memAddDesc:       "Adds `pipeline_name` (`pipeline`) and/or `pipelines` to `TablePipelineGroupMembers`. Requires `all` permission.",
+		memAddDesc:       fmt.Sprintf("Adds `pipeline_name` (`pipeline`) and/or `pipelines` to `%s`. Requires `all` permission.", TablePipelineGroupMembers),
 		memAddOpID:       "addPipelineGroupMembers",
 		memSingleKey:     "pipeline_name",
 		memPluralKey:     "pipelines",
 		memPluralExample: "fin_ap_export",
 		memDelSummary:    "Remove a pipeline from a pipeline group",
-		memDelDesc:       "Removes an explicit pipeline membership from `TablePipelineGroupMembers`. Requires `all` permission.",
+		memDelDesc:       fmt.Sprintf("Removes an explicit pipeline membership from `%s`. Requires `all` permission.", TablePipelineGroupMembers),
 		memDelOpID:       "removePipelineGroupMember",
 		memDelParamName:  "pipeline",
 		memDelParamDesc:  "Pipeline name to remove",
 		memDelRespDesc:   "Pipeline removed from group",
 		memDelRespKey:    "pipeline_name",
 	}
-)
+}
 
 func buildNamedGroupCollectionDoc(spec oaiNamedGroupDocSpec) map[string]any {
 	return map[string]any{
@@ -1474,35 +1529,35 @@ func buildNamedGroupMemberDeleteDoc(spec oaiNamedGroupDocSpec) map[string]any {
 }
 
 func buildGroupsCollectionPathItem() map[string]any {
-	return buildNamedGroupCollectionDoc(apiGroupDocSpec)
+	return buildNamedGroupCollectionDoc(getAPIGroupDocSpec())
 }
 
 func buildGroupItemPathItem() map[string]any {
-	return buildNamedGroupItemDoc(apiGroupDocSpec)
+	return buildNamedGroupItemDoc(getAPIGroupDocSpec())
 }
 
 func buildGroupMembersPathItem() map[string]any {
-	return buildNamedGroupMembersDoc(apiGroupDocSpec)
+	return buildNamedGroupMembersDoc(getAPIGroupDocSpec())
 }
 
 func buildGroupMemberItemPathItem() map[string]any {
-	return buildNamedGroupMemberDeleteDoc(apiGroupDocSpec)
+	return buildNamedGroupMemberDeleteDoc(getAPIGroupDocSpec())
 }
 
 func buildPipelineGroupsCollectionPathItem() map[string]any {
-	return buildNamedGroupCollectionDoc(pipelineGroupDocSpec)
+	return buildNamedGroupCollectionDoc(getPipelineGroupDocSpec())
 }
 
 func buildPipelineGroupItemPathItem() map[string]any {
-	return buildNamedGroupItemDoc(pipelineGroupDocSpec)
+	return buildNamedGroupItemDoc(getPipelineGroupDocSpec())
 }
 
 func buildPipelineGroupMembersPathItem() map[string]any {
-	return buildNamedGroupMembersDoc(pipelineGroupDocSpec)
+	return buildNamedGroupMembersDoc(getPipelineGroupDocSpec())
 }
 
 func buildPipelineGroupMemberItemPathItem() map[string]any {
-	return buildNamedGroupMemberDeleteDoc(pipelineGroupDocSpec)
+	return buildNamedGroupMemberDeleteDoc(getPipelineGroupDocSpec())
 }
 
 func buildACLsCollectionPathItem() map[string]any {
@@ -1510,7 +1565,7 @@ func buildACLsCollectionPathItem() map[string]any {
 		"get": buildOAIOp(oaiOpSpec{
 			tag:         oaiTagAccessControl,
 			summary:     "List granular pipeline ACL rules",
-			description: "Lists ACL rules in `TablePipelineACL` (`dbo.flow_pipeline_acl`) with optional filtering by principal or target. Requires `all` permission.",
+			description: fmt.Sprintf("Lists ACL rules in `%s` (`TablePipelineACL`) with optional filtering by principal or target. Requires `all` permission.", TablePipelineACL),
 			operationID: "listPipelineACLs",
 			params: []map[string]any{
 				oaiQueryParam("principal_type", "string", "Filter by `user` or `group`", nil),
@@ -1528,7 +1583,7 @@ func buildACLsCollectionPathItem() map[string]any {
 		"post": buildOAIOp(oaiOpSpec{
 			tag:         oaiTagAccessControl,
 			summary:     "Create or upsert a granular pipeline ACL rule",
-			description: "Creates or updates a pipeline ACL rule in `TablePipelineACL` (`dbo.flow_pipeline_acl`) granting or denying `create`, `read`, `update`, `delete`, `execute`, or `all` on a `pipeline`, `pipeline_group`, or `*`. Requires `all` permission.",
+			description: fmt.Sprintf("Creates or updates a pipeline ACL rule in `%s` (`TablePipelineACL`) granting or denying `create`, `read`, `update`, `delete`, `execute`, or `all` on a `pipeline`, `pipeline_group`, or `*`. Requires `all` permission.", TablePipelineACL),
 			operationID: "upsertPipelineACL",
 			body:        oaiJSONBody("#/components/schemas/UpsertPipelineACLRequest", true),
 			responses: oaiWithCommonResponses(map[string]any{
@@ -1552,7 +1607,7 @@ func buildACLItemPathItem() map[string]any {
 		"put": buildOAIOp(oaiOpSpec{
 			tag:         oaiTagAccessControl,
 			summary:     "Update a granular pipeline ACL rule by ID",
-			description: "Updates an existing ACL rule in `TablePipelineACL` by its primary key `id`. Requires `all` permission.",
+			description: fmt.Sprintf("Updates an existing ACL rule in `%s` by its primary key `id`. Requires `all` permission.", TablePipelineACL),
 			operationID: "updatePipelineACL",
 			params:      p,
 			body:        oaiJSONBody("#/components/schemas/UpsertPipelineACLRequest", true),
@@ -1563,7 +1618,7 @@ func buildACLItemPathItem() map[string]any {
 		"delete": buildOAIOp(oaiOpSpec{
 			tag:         oaiTagAccessControl,
 			summary:     "Delete a granular pipeline ACL rule by ID",
-			description: "Deletes an ACL rule from `TablePipelineACL` by its primary key `id`. Requires `all` permission.",
+			description: fmt.Sprintf("Deletes an ACL rule from `%s` by its primary key `id`. Requires `all` permission.", TablePipelineACL),
 			operationID: "deletePipelineACL",
 			params:      p,
 			responses: oaiWithCommonResponses(map[string]any{

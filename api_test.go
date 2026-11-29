@@ -569,8 +569,8 @@ func TestSwaggerAndBootstrap(t *testing.T) {
 		if parsed["openapi"] != "3.0.3" {
 			t.Fatalf("expected openapi 3.0.3, got %v", parsed["openapi"])
 		}
-		if info, ok := parsed["info"].(map[string]any); !ok || info["version"] != "1.3.2" {
-			t.Fatalf("expected OpenAPI info.version 1.3.2, got %v", parsed["info"])
+		if info, ok := parsed["info"].(map[string]any); !ok || info["version"] != "1.4.2" {
+			t.Fatalf("expected OpenAPI info.version 1.4.2, got %v", parsed["info"])
 		}
 		paths, ok := parsed["paths"].(map[string]any)
 		if !ok || paths["/api/v1/execute"] == nil || paths["/api/v1/users"] == nil || paths["/api/v1/upload/{type}"] == nil {
@@ -1726,7 +1726,6 @@ func TestExecutorAdvancedFeatures(t *testing.T) {
 }
 
 type mockRowQuerier struct {
-	dialect string
 }
 
 func (m *mockRowQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {

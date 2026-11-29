@@ -55,9 +55,7 @@ func defaultRealmFromKrb5Conf(confPath string) string {
 	return flow.DefaultRealmFromKrb5Conf(confPath)
 }
 
-func stripKrb5FilePrefix(val string) string {
-	return flow.StripKrb5FilePrefix(val)
-}
+ 
 
 func isOnPremADIntegratedDSN(dsn string) bool {
 	lower := strings.ToLower(dsn)
@@ -206,6 +204,15 @@ func Placeholder(dialect string, index int) string {
 	default:
 		return "?"
 	}
+}
+
+// buildSQL concatenates pre-validated SQL fragments, sanitized identifiers, and dialect placeholders.
+func buildSQL(parts ...string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 // BuildInsertQuery constructs a dialect-aware parameterized INSERT statement.
