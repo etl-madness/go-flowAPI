@@ -112,14 +112,14 @@ func LoadStartupConfig(args []string) (*ServerConfig, error) {
 		dataDir = strings.TrimSpace(os.Getenv("FLOW_API_DATA_DIR"))
 	}
 	if dataDir != "" {
-		absDataDir, absErr := filepath.Abs(dataDir)
+		absDataDir, absErr := cleanOperatorPath(dataDir)
 		if absErr != nil {
 			return nil, fmt.Errorf("invalid -data-dir %q: %w", dataDir, absErr)
 		}
-		if mkErr := os.MkdirAll(absDataDir, 0750); mkErr != nil {
+		if mkErr := os.MkdirAll(absDataDir, 0750); mkErr != nil { // #nosec G703 -- operator-configured startup -data-dir validated by cleanOperatorPath
 			return nil, fmt.Errorf("failed creating -data-dir %q: %w", absDataDir, mkErr)
 		}
-		dataDir = filepath.Clean(absDataDir)
+		dataDir = absDataDir
 	}
 
 	tablesConfigPath := strings.TrimSpace(*tablesConfigFlag)
@@ -205,12 +205,37 @@ func LoadStartupConfig(args []string) (*ServerConfig, error) {
 	}, nil
 }
 
+func cleanOperatorPath(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("invalid or empty file path")
+	}
+	absPath, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(absPath), nil
+}
+
+func readOperatorFile(rawPath string) ([]byte, error) {
+	absPath, err := cleanOperatorPath(rawPath)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(filepath.Base(absPath))
+}
+
 // loadEnvFile parses a KEY=VALUE configuration file (supporting '#', ';' comments,
 // optional 'export ' prefixes, and single/double quotes while preserving literal
 // backslashes for Windows paths and DOMAIN\user identities) and populates unset
 // environment variables.
 func loadEnvFile(path string) error {
-	data, err := os.ReadFile(path)
+	data, err := readOperatorFile(path)
 	if err != nil {
 		return err
 	}
@@ -294,14 +319,14 @@ func allowedLocalBaseDirs() []string {
 	return dirs
 }
 
-func resolveSafeLocalPath(rawPath string) (string, error) {
+func resolveSafeLocalRootAndRel(rawPath string) (string, string, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) || strings.Contains(trimmed, "..") {
-		return "", fmt.Errorf("invalid or unsafe file path")
+		return "", "", fmt.Errorf("invalid or unsafe file path")
 	}
 	absPath, err := filepath.Abs(filepath.Clean(trimmed))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, baseDir := range allowedLocalBaseDirs() {
 		rel, relErr := filepath.Rel(baseDir, absPath)
@@ -311,27 +336,45 @@ func resolveSafeLocalPath(rawPath string) (string, error) {
 		if cleanRel, ok := sanitizeRelativeLocalPath(rel); ok {
 			safePath := filepath.Join(baseDir, cleanRel)
 			if !strings.Contains(safePath, "..") && strings.HasPrefix(safePath, baseDir) {
-				return safePath, nil
+				return baseDir, cleanRel, nil
 			}
 		}
 	}
-	return "", fmt.Errorf("file path %q is outside permitted directories", rawPath)
+	return "", "", fmt.Errorf("file path %q is outside permitted directories", rawPath)
+}
+
+func resolveSafeLocalPath(rawPath string) (string, error) {
+	baseDir, cleanRel, err := resolveSafeLocalRootAndRel(rawPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(baseDir, cleanRel), nil
 }
 
 func readSafeLocalFile(rawPath string) ([]byte, error) {
-	safePath, err := resolveSafeLocalPath(rawPath)
+	baseDir, cleanRel, err := resolveSafeLocalRootAndRel(rawPath)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(safePath)
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(cleanRel)
 }
 
 func writeSafeLocalFile(rawPath string, data []byte, perm os.FileMode) error {
-	safePath, err := resolveSafeLocalPath(rawPath)
+	baseDir, cleanRel, err := resolveSafeLocalRootAndRel(rawPath)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(safePath, data, perm)
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.WriteFile(cleanRel, data, perm)
 }
 
 // JobWorkspace represents an isolated per-job directory under -data-dir:
@@ -414,25 +457,49 @@ func (w *JobWorkspace) ResolvePath(rawPath string) (string, error) {
 
 // ReadFile reads a file strictly inside the job workspace directory.
 func (w *JobWorkspace) ReadFile(rawPath string) ([]byte, error) {
+	if w == nil || w.Dir == "" {
+		return readSafeLocalFile(rawPath)
+	}
 	p, err := w.ResolvePath(rawPath)
 	if err != nil {
 		return nil, err
 	}
-	return os.ReadFile(p)
+	rel, err := filepath.Rel(w.Dir, p)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(w.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(rel)
 }
 
 // WriteFile writes a file (creating subdirectories as needed) strictly inside the job workspace directory.
 func (w *JobWorkspace) WriteFile(rawPath string, data []byte, perm os.FileMode) error {
+	if w == nil || w.Dir == "" {
+		return writeSafeLocalFile(rawPath, data, perm)
+	}
 	p, err := w.ResolvePath(rawPath)
 	if err != nil {
 		return err
 	}
-	if dir := filepath.Dir(p); dir != "" && dir != "." {
-		if mkErr := os.MkdirAll(dir, 0750); mkErr != nil {
+	rel, err := filepath.Rel(w.Dir, p)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(w.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if dir := filepath.Dir(rel); dir != "" && dir != "." {
+		if mkErr := root.MkdirAll(dir, 0750); mkErr != nil {
 			return mkErr
 		}
 	}
-	return os.WriteFile(p, data, perm)
+	return root.WriteFile(rel, data, perm)
 }
 
 // Cleanup removes the per-job workspace directory when the job finishes.

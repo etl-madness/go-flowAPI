@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -45,7 +46,7 @@ func main() {
 
 	logFile, err := configureLogOutput(cfg.LogFilePath)
 	if err != nil {
-		log.Fatalf("[go-flowAPI] failed opening log file %q: %v", cfg.LogFilePath, err)
+		log.Fatalf("[go-flowAPI] failed opening log file %q: %v", sanitizeLogString(cfg.LogFilePath), err)
 	}
 	if logFile != nil {
 		defer logFile.Close()
@@ -67,17 +68,39 @@ func main() {
 	}
 }
 
+func sanitizeLogString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func configureLogOutput(logFilePath string) (*os.File, error) {
-	if logFilePath == "" {
+	if strings.TrimSpace(logFilePath) == "" {
 		return nil, nil
 	}
-	dir := filepath.Dir(logFilePath)
+	absPath, err := cleanOperatorPath(logFilePath)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(absPath)
 	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0750); err != nil {
+		if err := os.MkdirAll(dir, 0750); err != nil { // #nosec G703 -- operator-configured log directory validated by cleanOperatorPath
 			return nil, err
 		}
 	}
-	f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Base(absPath), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +162,8 @@ func runAPIServer(ctx context.Context, cfg *ServerConfig, onReady func()) error 
 
 	serveErrCh := make(chan error, 1)
 	go func() {
-		log.Printf("[go-flowAPI] listening on %s (dialect=%s, defaultSchema=%q, swagger=http://localhost%s/swagger/)", cfg.ListenAddr, dialect, DefaultSchema, cfg.ListenAddr)
+		safeListenAddr := sanitizeLogString(cfg.ListenAddr)
+		log.Printf("[go-flowAPI] listening on %s (dialect=%s, defaultSchema=%q, swagger=http://localhost%s/swagger/)", safeListenAddr, dialect, DefaultSchema, safeListenAddr)
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErrCh <- fmt.Errorf("HTTP server error: %w", err)
 			return

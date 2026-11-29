@@ -68,7 +68,6 @@ func (s *APIServer) ListTemplates(ctx context.Context, typeFilter string, ownerF
 	if strings.TrimSpace(ownerFilter) != "" {
 		conds = append(conds, fmt.Sprintf("LOWER(CreatedBy) = LOWER(%s)", Placeholder(s.dialect, argIdx)))
 		args = append(args, strings.TrimSpace(ownerFilter))
-		argIdx++
 	}
 
 	whereSQL := ""
@@ -76,7 +75,7 @@ func (s *APIServer) ListTemplates(ctx context.Context, typeFilter string, ownerF
 		whereSQL = " WHERE " + strings.Join(conds, " AND ")
 	}
 
-	query := fmt.Sprintf("SELECT %s FROM %s%s ORDER BY UpdatedAt DESC, ID DESC", selectCols, tableName, whereSQL)
+	query := buildSQL("SELECT ", selectCols, " FROM ", tableName, whereSQL, " ORDER BY UpdatedAt DESC, ID DESC")
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -125,9 +124,9 @@ func (s *APIServer) GetTemplateByID(ctx context.Context, id int64) (*TemplateRec
 		return nil, fmt.Errorf("invalid template id %d", id)
 	}
 	tableName := resolveTableName(s.dialect, TableTemplateContent)
-	query := fmt.Sprintf(
-		"SELECT ID, Type, Name, Description, TemplateXML, CreatedBy, UpdatedBy, CreatedAt, UpdatedAt FROM %s WHERE ID = %s",
-		tableName, Placeholder(s.dialect, 1),
+	query := buildSQL(
+		"SELECT ID, Type, Name, Description, TemplateXML, CreatedBy, UpdatedBy, CreatedAt, UpdatedAt FROM ",
+		tableName, " WHERE ID = ", Placeholder(s.dialect, 1),
 	)
 
 	var rec TemplateRecord
@@ -162,9 +161,11 @@ func (s *APIServer) GetTemplateByTypeNameOwner(ctx context.Context, tmplType, na
 		return nil, err
 	}
 	tableName := resolveTableName(s.dialect, TableTemplateContent)
-	query := fmt.Sprintf(
-		"SELECT ID, Type, Name, Description, TemplateXML, CreatedBy, UpdatedBy, CreatedAt, UpdatedAt FROM %s WHERE LOWER(Type) = %s AND Name = %s AND LOWER(CreatedBy) = LOWER(%s)",
-		tableName, Placeholder(s.dialect, 1), Placeholder(s.dialect, 2), Placeholder(s.dialect, 3),
+	query := buildSQL(
+		"SELECT ID, Type, Name, Description, TemplateXML, CreatedBy, UpdatedBy, CreatedAt, UpdatedAt FROM ",
+		tableName, " WHERE LOWER(Type) = ", Placeholder(s.dialect, 1),
+		" AND Name = ", Placeholder(s.dialect, 2),
+		" AND LOWER(CreatedBy) = LOWER(", Placeholder(s.dialect, 3), ")",
 	)
 
 	var rec TemplateRecord
@@ -223,19 +224,9 @@ func (s *APIServer) CreateOrUpsertTemplate(ctx context.Context, rec TemplateReco
 	}
 
 	now := time.Now().UTC()
-	tableName := resolveTableName(s.dialect, TableTemplateContent)
-	query := fmt.Sprintf(
-		"INSERT INTO %s (Type, Name, Description, TemplateXML, CreatedBy, UpdatedBy, CreatedAt, UpdatedAt) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-		tableName,
-		Placeholder(s.dialect, 1),
-		Placeholder(s.dialect, 2),
-		Placeholder(s.dialect, 3),
-		Placeholder(s.dialect, 4),
-		Placeholder(s.dialect, 5),
-		Placeholder(s.dialect, 6),
-		Placeholder(s.dialect, 7),
-		Placeholder(s.dialect, 8),
-	)
+	query := BuildInsertQuery(s.dialect, TableTemplateContent, []string{
+		"Type", "Name", "Description", "TemplateXML", "CreatedBy", "UpdatedBy", "CreatedAt", "UpdatedAt",
+	})
 	if _, err := s.db.ExecContext(ctx, query, normType, name, rec.Description, rec.Content, owner, updatedBy, now, now); err != nil {
 		return nil, err
 	}
@@ -278,16 +269,15 @@ func (s *APIServer) UpdateTemplateByID(ctx context.Context, id int64, rec Templa
 
 	now := time.Now().UTC()
 	tableName := resolveTableName(s.dialect, TableTemplateContent)
-	query := fmt.Sprintf(
-		"UPDATE %s SET Type = %s, Name = %s, Description = %s, TemplateXML = %s, UpdatedBy = %s, UpdatedAt = %s WHERE ID = %s",
-		tableName,
-		Placeholder(s.dialect, 1),
-		Placeholder(s.dialect, 2),
-		Placeholder(s.dialect, 3),
-		Placeholder(s.dialect, 4),
-		Placeholder(s.dialect, 5),
-		Placeholder(s.dialect, 6),
-		Placeholder(s.dialect, 7),
+	query := buildSQL(
+		"UPDATE ", tableName,
+		" SET Type = ", Placeholder(s.dialect, 1),
+		", Name = ", Placeholder(s.dialect, 2),
+		", Description = ", Placeholder(s.dialect, 3),
+		", TemplateXML = ", Placeholder(s.dialect, 4),
+		", UpdatedBy = ", Placeholder(s.dialect, 5),
+		", UpdatedAt = ", Placeholder(s.dialect, 6),
+		" WHERE ID = ", Placeholder(s.dialect, 7),
 	)
 	if _, err := s.db.ExecContext(ctx, query, normType, name, desc, content, updatedBy, now, id); err != nil {
 		return nil, err
@@ -300,7 +290,7 @@ func (s *APIServer) DeleteTemplateByID(ctx context.Context, id int64) error {
 		return fmt.Errorf("invalid template id %d", id)
 	}
 	tableName := resolveTableName(s.dialect, TableTemplateContent)
-	query := fmt.Sprintf("DELETE FROM %s WHERE ID = %s", tableName, Placeholder(s.dialect, 1))
+	query := buildSQL("DELETE FROM ", tableName, " WHERE ID = ", Placeholder(s.dialect, 1))
 	res, err := s.db.ExecContext(ctx, query, id)
 	if err != nil {
 		return err

@@ -263,9 +263,9 @@ func (s *APIServer) AuthenticateUser(ctx context.Context, username, password str
 	table := resolveTableName(s.dialect, TableAPIUsers)
 	ph := Placeholder(s.dialect, 1)
 
-	query := fmt.Sprintf(
-		"SELECT username, password_hash, permission, is_active, COALESCE(description, '') FROM %s WHERE username = %s",
-		table, ph,
+	query := buildSQL(
+		"SELECT username, password_hash, permission, is_active, COALESCE(description, '') FROM ",
+		table, " WHERE username = ", ph,
 	)
 
 	var user APIUser
@@ -376,7 +376,7 @@ func resolveWindowsUserAndGroups(windowsUser string, windowsGroups []string) (st
 	}
 
 	if groupsFile := strings.TrimSpace(os.Getenv("FLOW_WINDOWS_GROUPS_FILE")); groupsFile != "" {
-		if data, err := os.ReadFile(groupsFile); err == nil && len(data) > 0 {
+		if data, err := readOperatorFile(groupsFile); err == nil && len(data) > 0 {
 			for _, g := range parseWindowsGroupsHeader(string(data)) {
 				addGroup(g)
 			}
@@ -456,6 +456,8 @@ func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context,
 	}
 
 	bestRank := 0
+	hasTemplateViewer := false
+	hasTemplateAdmin := false
 	var matchedPrincipals []string
 
 	for _, row := range users {
@@ -492,20 +494,39 @@ func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context,
 		if r := permRank(row.Permission); r > bestRank {
 			bestRank = r
 		}
+		for _, part := range strings.Split(row.Permission, ",") {
+			switch normalizePermToken(part) {
+			case PermTemplateAdmin:
+				hasTemplateAdmin = true
+			case PermTemplateViewer:
+				hasTemplateViewer = true
+			}
+		}
 	}
 
-	if bestRank == 0 || len(matchedPrincipals) == 0 {
+	if bestRank == 0 && !hasTemplateAdmin && !hasTemplateViewer {
 		if hasACL, aclMatches := s.HasWindowsACLOrGroupRegistration(ctx, windowsUser, shortUser, groupSet); hasACL {
 			bestRank = 1 // PermScoped
 			matchedPrincipals = append(matchedPrincipals, aclMatches...)
 		}
 	}
 
-	if bestRank == 0 || len(matchedPrincipals) == 0 {
+	if (bestRank == 0 && !hasTemplateAdmin && !hasTemplateViewer) || len(matchedPrincipals) == 0 {
 		return nil, fmt.Errorf("windows user %q (and their AD/Windows groups) is not registered in %s", windowsUser, TableAPIUsers)
 	}
 
-	resolvedPerm := rankToPerm(bestRank)
+	var resolvedParts []string
+	if bestRank > 0 {
+		resolvedParts = append(resolvedParts, rankToPerm(bestRank))
+	}
+	if bestRank < 6 {
+		if hasTemplateAdmin {
+			resolvedParts = append(resolvedParts, PermTemplateAdmin)
+		} else if hasTemplateViewer {
+			resolvedParts = append(resolvedParts, PermTemplateViewer)
+		}
+	}
+	resolvedPerm := strings.Join(resolvedParts, ",")
 	desc := fmt.Sprintf("Windows Identity (%s via %s)", windowsUser, strings.Join(matchedPrincipals, ", "))
 
 	return &APIUser{

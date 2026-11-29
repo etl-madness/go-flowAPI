@@ -67,10 +67,28 @@ func ApplyTableConfig(cfg flow.TableConfig) error {
 	return nil
 }
 
+const sqlIdentifierAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
+
+// sanitizeSQLIdentifier rebuilds a SQL table or column identifier strictly from
+// allowed identifier characters ([A-Za-z0-9_.]), preventing SQL injection even
+// if a table configuration is supplied dynamically at startup.
+func sanitizeSQLIdentifier(ident string) string {
+	trimmed := strings.TrimSpace(ident)
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		idx := strings.IndexByte(sqlIdentifierAlphabet, trimmed[i])
+		if idx >= 0 {
+			b.WriteByte(sqlIdentifierAlphabet[idx])
+		}
+	}
+	return b.String()
+}
+
 // resolveTableName adjusts the table path for dialects where "dbo." or custom schemas
 // are not supported (such as SQLite or MySQL), using ActiveTableConfig.
 func resolveTableName(driverType, tableRef string) string {
-	return ActiveTableConfig.Resolve(driverType, tableRef)
+	return sanitizeSQLIdentifier(ActiveTableConfig.Resolve(driverType, tableRef))
 }
 
 // RenderTemplateDDL renders the DDL for TableTemplateContent in the requested dialect.

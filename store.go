@@ -162,7 +162,7 @@ func (s *APIServer) UpsertArtifact(ctx context.Context, artifactType, name, desc
 	}
 
 	var id int64
-	idQuery := fmt.Sprintf("SELECT ID FROM %s WHERE Name = %s", table, Placeholder(s.dialect, 1))
+	idQuery := buildSQL("SELECT ID FROM ", table, " WHERE Name = ", Placeholder(s.dialect, 1))
 	_ = s.db.QueryRowContext(ctx, idQuery, name).Scan(&id)
 
 	enc, signed, sigFmt := inspectArtifactSecurity(contentToStore)
@@ -261,7 +261,7 @@ func (s *APIServer) GetArtifact(ctx context.Context, artifactType, name string, 
 	table := resolveTableName(s.dialect, tableConst)
 	ph := Placeholder(s.dialect, 1)
 
-	query := fmt.Sprintf("SELECT ID, Name, COALESCE(Description, ''), COALESCE(%s, '') FROM %s WHERE Name = %s", xmlCol, table, ph)
+	query := buildSQL("SELECT ID, Name, COALESCE(Description, ''), COALESCE(", xmlCol, ", '') FROM ", table, " WHERE Name = ", ph)
 	var rec ArtifactRecord
 	rec.Type = canonicalType
 
@@ -294,7 +294,7 @@ func (s *APIServer) GetArtifactByID(ctx context.Context, artifactType string, id
 	table := resolveTableName(s.dialect, tableConst)
 	ph := Placeholder(s.dialect, 1)
 
-	query := fmt.Sprintf("SELECT ID, Name, COALESCE(Description, ''), COALESCE(%s, '') FROM %s WHERE ID = %s", xmlCol, table, ph)
+	query := buildSQL("SELECT ID, Name, COALESCE(Description, ''), COALESCE(", xmlCol, ", '') FROM ", table, " WHERE ID = ", ph)
 	var rec ArtifactRecord
 	rec.Type = canonicalType
 
@@ -323,7 +323,7 @@ func (s *APIServer) ListArtifacts(ctx context.Context, artifactType string, incl
 	}
 	table := resolveTableName(s.dialect, tableConst)
 
-	query := fmt.Sprintf("SELECT ID, Name, COALESCE(Description, ''), COALESCE(%s, '') FROM %s ORDER BY Name ASC", xmlCol, table)
+	query := buildSQL("SELECT ID, Name, COALESCE(Description, ''), COALESCE(", xmlCol, ", '') FROM ", table, " ORDER BY Name ASC")
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed listing %s from %s: %w", canonicalType, table, err)
@@ -360,7 +360,7 @@ func (s *APIServer) DeleteArtifact(ctx context.Context, artifactType, name strin
 	table := resolveTableName(s.dialect, tableConst)
 	ph := Placeholder(s.dialect, 1)
 
-	query := fmt.Sprintf("DELETE FROM %s WHERE Name = %s", table, ph)
+	query := buildSQL("DELETE FROM ", table, " WHERE Name = ", ph)
 	res, err := s.db.ExecContext(ctx, query, name)
 	if err != nil {
 		return fmt.Errorf("failed deleting %q from %s: %w", name, table, err)
@@ -393,7 +393,7 @@ func (s *APIServer) DeleteArtifactByID(ctx context.Context, artifactType string,
 	table := resolveTableName(s.dialect, tableConst)
 	ph := Placeholder(s.dialect, 1)
 
-	query := fmt.Sprintf("DELETE FROM %s WHERE ID = %s", table, ph)
+	query := buildSQL("DELETE FROM ", table, " WHERE ID = ", ph)
 	res, err := s.db.ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("failed deleting ID %d from %s: %w", id, table, err)
@@ -439,7 +439,7 @@ func (s *APIServer) UpsertAPIUser(ctx context.Context, username, rawPassword, pe
 	}
 
 	// Delete + Insert within a transaction or dialect upsert for portable user management
-	delQuery := fmt.Sprintf("DELETE FROM %s WHERE username = %s", table, Placeholder(s.dialect, 1))
+	delQuery := buildSQL("DELETE FROM ", table, " WHERE username = ", Placeholder(s.dialect, 1))
 	_, _ = s.db.ExecContext(ctx, delQuery, username)
 
 	insQuery := BuildInsertQuery(s.dialect, TableAPIUsers, []string{"username", "password_hash", "permission", "is_active", "description"})
@@ -458,7 +458,7 @@ func (s *APIServer) UpsertAPIUser(ctx context.Context, username, rawPassword, pe
 // ListAPIUsers lists all users in TableAPIUsers (PasswordHash has json:"-" so it is never serialized to JSON).
 func (s *APIServer) ListAPIUsers(ctx context.Context) ([]APIUser, error) {
 	table := resolveTableName(s.dialect, TableAPIUsers)
-	query := fmt.Sprintf("SELECT username, COALESCE(password_hash, ''), permission, is_active, COALESCE(description, '') FROM %s ORDER BY username ASC", table)
+	query := buildSQL("SELECT username, COALESCE(password_hash, ''), permission, is_active, COALESCE(description, '') FROM ", table, " ORDER BY username ASC")
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -483,7 +483,7 @@ func (s *APIServer) ListAPIUsers(ctx context.Context) ([]APIUser, error) {
 	}
 
 	memTable := resolveTableName(s.dialect, TableAPIUserGroups)
-	mRows, mErr := s.db.QueryContext(ctx, fmt.Sprintf("SELECT group_name, username FROM %s ORDER BY group_name ASC", memTable))
+	mRows, mErr := s.db.QueryContext(ctx, buildSQL("SELECT group_name, username FROM ", memTable, " ORDER BY group_name ASC"))
 	if mErr == nil {
 		defer mRows.Close()
 		groupsByUserLower := make(map[string][]string)
@@ -507,7 +507,7 @@ func (s *APIServer) ListAPIUsers(ctx context.Context) ([]APIUser, error) {
 func (s *APIServer) DeleteAPIUser(ctx context.Context, username string) error {
 	trimmed := strings.TrimSpace(username)
 	table := resolveTableName(s.dialect, TableAPIUsers)
-	query := fmt.Sprintf("DELETE FROM %s WHERE username = %s", table, Placeholder(s.dialect, 1))
+	query := buildSQL("DELETE FROM ", table, " WHERE username = ", Placeholder(s.dialect, 1))
 	res, err := s.db.ExecContext(ctx, query, trimmed)
 	if err != nil {
 		return err

@@ -1,5 +1,22 @@
 # Release Notes — `go-flowAPI`
 
+## Release Notes (`v1.4.2`) — Windows / Active Directory Template Role Resolution Fix
+
+### Overview
+
+Version `1.4.2` fixes Windows Integrated / Active Directory permission merging for template roles (`template-viewer` and `template-admin`) introduced in `v1.4.1`:
+
+1. **Preserve Template Roles for Windows / AD Principals (`auth.go`)**:
+   - Fixed `AuthenticateWindowsIdentityWithPassword` where `permRank` / `rankToPerm` previously collapsed comma-separated roles (e.g., `write,template-viewer` or `read-only,template-viewer`) down to only the highest base role (`write` / `read-only`), stripping `template-viewer` and `template-admin`.
+   - Additive `template-viewer` and `template-admin` tokens are now aggregated across all matched Windows user and AD group rows and preserved in the resolved `APIUser.Permission`, so `GET /api/v1/templates` and `/api/v1/permissions/effective` (`can_view_all_templates`, `can_manage_all_templates`) honor them accurately.
+   - Windows users or AD groups granted only `template-viewer` or `template-admin` (without a separate base role) can now authenticate cleanly.
+
+2. **OpenAPI Spec Version (`swagger.go`) & Regression Tests (`templates_test.go`)**:
+   - Updated OpenAPI `info.version` to `1.4.2`.
+   - Added `TestWindowsIdentityPreservesTemplatePermissions` covering Windows AD users with whitespace-padded combined roles (`\twrite,template-viewer`) and AD groups with standalone `template-admin`.
+
+---
+
 ## Release Notes (`v1.4.1`) — Reusable Pipeline, Options & Config Templates with Authorship & Per-User Isolation
 
 ### Overview

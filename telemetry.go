@@ -173,7 +173,6 @@ func (s *APIServer) QueryAPIAuditEvents(ctx context.Context, eventType, authUser
 	if strings.TrimSpace(status) != "" {
 		clauses = append(clauses, fmt.Sprintf("status = %s", Placeholder(s.dialect, argIdx)))
 		args = append(args, strings.TrimSpace(status))
-		argIdx++
 	}
 
 	whereSQL := ""
@@ -181,9 +180,9 @@ func (s *APIServer) QueryAPIAuditEvents(ctx context.Context, eventType, authUser
 		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
 	}
 
-	query := fmt.Sprintf(
-		"SELECT event_id, occurred_at, event_type, COALESCE(http_method, ''), COALESCE(path, ''), COALESCE(artifact_type, ''), COALESCE(artifact_name, ''), COALESCE(run_id, ''), COALESCE(auth_user, ''), COALESCE(remote_addr, ''), COALESCE(status_code, 0), COALESCE(status, ''), COALESCE(duration_ms, 0), COALESCE(error_message, ''), COALESCE(details_json, '') FROM %s%s ORDER BY occurred_at DESC",
-		table, whereSQL,
+	query := buildSQL(
+		"SELECT event_id, occurred_at, event_type, COALESCE(http_method, ''), COALESCE(path, ''), COALESCE(artifact_type, ''), COALESCE(artifact_name, ''), COALESCE(run_id, ''), COALESCE(auth_user, ''), COALESCE(remote_addr, ''), COALESCE(status_code, 0), COALESCE(status, ''), COALESCE(duration_ms, 0), COALESCE(error_message, ''), COALESCE(details_json, '') FROM ",
+		table, whereSQL, " ORDER BY occurred_at DESC",
 	)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -352,7 +351,7 @@ func (s *DatabaseSink) detectColumns(ctx context.Context) {
 	if err == nil {
 		colTypes, typeErr := rows.ColumnTypes()
 		colNames, colErr := rows.Columns()
-		rows.Close()
+		_ = rows.Close()
 		if colErr == nil && len(colNames) > 0 {
 			var available []string
 			s.hasNodeOutputCol = false
@@ -1054,7 +1053,7 @@ func LogRunSummaryToDB(ctx context.Context, db *sql.DB, dialect string, rec RunS
 	cols := defaultRunCols
 	if rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT * FROM %s WHERE 1=0", table)); err == nil {
 		colNames, colErr := rows.Columns()
-		rows.Close()
+		_ = rows.Close()
 		if colErr == nil && len(colNames) > 0 {
 			var filtered []string
 			for _, c := range colNames {
@@ -1155,7 +1154,7 @@ func (s *APIServer) QueryPipelineRuns(ctx context.Context, statusFilter string, 
 		args = append(args, strings.TrimSpace(statusFilter))
 	}
 
-	query := fmt.Sprintf("SELECT * FROM %s%s ORDER BY started_at DESC", table, whereSQL)
+	query := buildSQL("SELECT * FROM ", table, whereSQL, " ORDER BY started_at DESC")
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1249,7 +1248,7 @@ func (s *APIServer) QueryPipelineEvents(ctx context.Context, runID string, limit
 		args = append(args, strings.TrimSpace(runID))
 	}
 
-	query := fmt.Sprintf("SELECT * FROM %s%s ORDER BY sequence_num ASC", table, whereSQL)
+	query := buildSQL("SELECT * FROM ", table, whereSQL, " ORDER BY sequence_num ASC")
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

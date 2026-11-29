@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -622,6 +623,22 @@ func (s *APIServer) resolveArtifactBytes(ctx context.Context, artifactType strin
 	return rawBytes, sourceLabel, nil
 }
 
+const maxOptionsXMLBytes = 1 << 20 // 1 MiB
+
+func unmarshalOptionsXML(optBytes []byte, opts *CliOptionsXML) error {
+	if len(optBytes) > maxOptionsXMLBytes {
+		return fmt.Errorf("options XML exceeds maximum allowed size of %d bytes", maxOptionsXMLBytes)
+	}
+	upper := bytes.ToUpper(optBytes)
+	if bytes.Contains(upper, []byte("<!DOCTYPE")) || bytes.Contains(upper, []byte("<!ENTITY")) {
+		return fmt.Errorf("options XML must not contain DOCTYPE or ENTITY declarations")
+	}
+	dec := xml.NewDecoder(io.LimitReader(bytes.NewReader(optBytes), maxOptionsXMLBytes))
+	dec.Strict = true
+	dec.Entity = map[string]string{}
+	return dec.Decode(opts)
+}
+
 func (s *APIServer) applyOptionsXMLToRequest(ctx context.Context, req *ExecutionRequest) (string, error) {
 	if req.OptionsID <= 0 && strings.TrimSpace(req.Options) == "" && strings.TrimSpace(req.OptionsXML) == "" {
 		return "", nil
@@ -635,7 +652,7 @@ func (s *APIServer) applyOptionsXMLToRequest(ctx context.Context, req *Execution
 	}
 
 	var opts CliOptionsXML
-	if err := xml.Unmarshal(optBytes, &opts); err != nil {
+	if err := unmarshalOptionsXML(optBytes, &opts); err != nil {
 		return optLabel, fmt.Errorf("invalid options XML in %s: %w", optLabel, err)
 	}
 
@@ -1357,11 +1374,14 @@ func writeTempFileInDir(dir, pattern string, data []byte) (string, error) {
 	}
 	name := f.Name()
 	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(name)
+		_ = f.Close()
+		_ = os.Remove(name)
 		return "", err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
 	return name, nil
 }
 

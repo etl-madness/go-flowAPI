@@ -79,6 +79,6 @@ func maybeRunOSService(cfg *ServerConfig) (bool, error) {
 	if !isSvc {
 		return false, nil
 	}
-	log.Printf("[go-flowAPI] starting under Windows Service Control Manager (service=%q)", cfg.ServiceName)
+	log.Printf("[go-flowAPI] starting under Windows Service Control Manager (service=%q)", sanitizeLogString(cfg.ServiceName))
 	return true, svc.Run(cfg.ServiceName, &windowsServiceHandler{cfg: cfg})
 }

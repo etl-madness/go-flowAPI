@@ -1043,19 +1043,16 @@ func (s *APIServer) validateWithTarget(w http.ResponseWriter, r *http.Request, t
 		writeJSONError(w, http.StatusMethodNotAllowed, "Use POST for /api/v1/validate")
 		return
 	}
-	req, artType, artName, authUser, start, ok := s.prepareExecutionRequest(w, r, targetType, targetID, "validation")
+	req, _, _, authUser, start, ok := s.prepareExecutionRequest(w, r, targetType, targetID, "validation")
 	if !ok {
 		return
 	}
 	req.Validate = true
-	artType, artName = describeExecutionTarget(req)
 
-	if resolvedName, authErr := s.AuthorizeExecutionRequest(r.Context(), UserFromContext(r.Context()), req); authErr != nil {
-		if resolvedName != "" {
-			artName = resolvedName
-		}
+	if _, authErr := s.AuthorizeExecutionRequest(r.Context(), UserFromContext(r.Context()), req); authErr != nil {
+
 		if errors.Is(authErr, ErrPipelineForbidden) {
-			s.writeForbiddenAudit(w, r, authUser, artType, artName, authErr.Error(), start)
+			s.writeForbiddenAudit(w, r, authUser, "", "", authErr.Error(), start)
 			return
 		}
 	}
@@ -1063,15 +1060,15 @@ func (s *APIServer) validateWithTarget(w http.ResponseWriter, r *http.Request, t
 	resp, valErr := s.ExecutePipeline(r.Context(), req, nil)
 	if valErr != nil {
 		if errors.Is(valErr, ErrPipelineForbidden) {
-			s.writeForbiddenAudit(w, r, authUser, artType, artName, valErr.Error(), start)
+			s.writeForbiddenAudit(w, r, authUser, "", "", valErr.Error(), start)
 			return
 		}
-		s.recordExecutionAudit(r, "pipeline.validate", artType, artName, "", authUser, http.StatusUnprocessableEntity, "INVALID", start, valErr.Error())
+		s.recordExecutionAudit(r, "pipeline.validate", "", "", "", authUser, http.StatusUnprocessableEntity, "INVALID", start, valErr.Error())
 		writeJSONError(w, http.StatusUnprocessableEntity, valErr.Error())
 		return
 	}
 
-	s.recordExecutionAudit(r, "pipeline.validate", artType, artName, resp.RunID, authUser, http.StatusOK, "VALID", start, "")
+	s.recordExecutionAudit(r, "pipeline.validate", "", "", resp.RunID, authUser, http.StatusOK, "VALID", start, "")
 	writeJSON(w, http.StatusOK, resp)
 }
 

@@ -90,10 +90,10 @@ type EffectivePipelinePermission struct {
 
 // EffectivePermissionsSummary represents the complete effective permissions payload for /api/v1/permissions/effective.
 type EffectivePermissionsSummary struct {
-	Username            string                        `json:"username"`
-	GlobalPermission    string                        `json:"global_permission"`
-	Groups              []string                      `json:"groups"`
-	StrictACL           bool                          `json:"strict_acl"`
+	Username              string                        `json:"username"`
+	GlobalPermission      string                        `json:"global_permission"`
+	Groups                []string                      `json:"groups"`
+	StrictACL             bool                          `json:"strict_acl"`
 	CanCreateUngrouped    bool                          `json:"can_create_ungrouped"`
 	CreatableGroups       []string                      `json:"creatable_groups"`
 	CanExecuteInlineXML   bool                          `json:"can_execute_inline_xml"`
@@ -101,7 +101,7 @@ type EffectivePermissionsSummary struct {
 	CanViewAllTemplates   bool                          `json:"can_view_all_templates"`
 	CanManageAllTemplates bool                          `json:"can_manage_all_templates"`
 	Count                 int                           `json:"count"`
-	Pipelines           []EffectivePipelinePermission `json:"pipelines"`
+	Pipelines             []EffectivePipelinePermission `json:"pipelines"`
 }
 
 func isMissingTableError(err error) bool {
@@ -245,7 +245,7 @@ func (s *APIServer) ListGroupsForUser(ctx context.Context, username string) ([]s
 	}
 
 	shortUser := username
-	if idx := strings.LastIndex(username, `\`); idx >= 0 && idx+1 < len(username) {
+	if idx := strings.LastIndex(username, "\\"); idx >= 0 && idx+1 < len(username) {
 		shortUser = username[idx+1:]
 	}
 
@@ -253,15 +253,18 @@ func (s *APIServer) ListGroupsForUser(ctx context.Context, username string) ([]s
 	var rows *sql.Rows
 	var err error
 	if !strings.EqualFold(shortUser, username) {
-		query := fmt.Sprintf(
-			"SELECT group_name FROM %s WHERE LOWER(username) = LOWER(%s) OR LOWER(username) = LOWER(%s) ORDER BY group_name ASC",
-			table, Placeholder(s.dialect, 1), Placeholder(s.dialect, 2),
+		query := buildSQL(
+			"SELECT group_name FROM ", table,
+			" WHERE LOWER(username) = LOWER(", Placeholder(s.dialect, 1),
+			") OR LOWER(username) = LOWER(", Placeholder(s.dialect, 2),
+			") ORDER BY group_name ASC",
 		)
 		rows, err = s.db.QueryContext(ctx, query, username, shortUser)
 	} else {
-		query := fmt.Sprintf(
-			"SELECT group_name FROM %s WHERE LOWER(username) = LOWER(%s) ORDER BY group_name ASC",
-			table, Placeholder(s.dialect, 1),
+		query := buildSQL(
+			"SELECT group_name FROM ", table,
+			" WHERE LOWER(username) = LOWER(", Placeholder(s.dialect, 1),
+			") ORDER BY group_name ASC",
 		)
 		rows, err = s.db.QueryContext(ctx, query, username)
 	}
@@ -318,7 +321,7 @@ func (s *APIServer) HasWindowsACLOrGroupRegistration(ctx context.Context, window
 	}
 
 	aclTable := resolveTableName(s.dialect, TablePipelineACL)
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf("SELECT principal_type, principal_name FROM %s", aclTable))
+	rows, err := s.db.QueryContext(ctx, buildSQL("SELECT principal_type, principal_name FROM ", aclTable))
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -387,7 +390,7 @@ type groupRowUpsert struct {
 func (s *APIServer) upsertNamedGroupRow(ctx context.Context, op groupRowUpsert) error {
 	table := resolveTableName(s.dialect, op.tableKey)
 	var existingID int64
-	checkQuery := fmt.Sprintf("SELECT id FROM %s WHERE LOWER(name) = LOWER(%s)", table, Placeholder(s.dialect, 1))
+	checkQuery := buildSQL("SELECT id FROM ", table, " WHERE LOWER(name) = LOWER(", Placeholder(s.dialect, 1), ")")
 	err := s.db.QueryRowContext(ctx, checkQuery, op.name).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed querying %s: %w", table, err)
@@ -396,9 +399,9 @@ func (s *APIServer) upsertNamedGroupRow(ctx context.Context, op groupRowUpsert) 
 	if err == nil && existingID > 0 {
 		setParts := make([]string, len(op.updateCols))
 		for i, col := range op.updateCols {
-			setParts[i] = fmt.Sprintf("%s = %s", col, Placeholder(s.dialect, i+1))
+			setParts[i] = buildSQL(col, " = ", Placeholder(s.dialect, i+1))
 		}
-		updQuery := fmt.Sprintf("UPDATE %s SET %s WHERE id = %s", table, strings.Join(setParts, ", "), Placeholder(s.dialect, len(op.updateCols)+1))
+		updQuery := buildSQL("UPDATE ", table, " SET ", strings.Join(setParts, ", "), " WHERE id = ", Placeholder(s.dialect, len(op.updateCols)+1))
 		args := append(append([]any{}, op.updateArgs...), existingID)
 		if _, err := s.db.ExecContext(ctx, updQuery, args...); err != nil {
 			return fmt.Errorf("failed updating %s %q in %s: %w", op.label, op.name, table, err)
@@ -415,7 +418,7 @@ func (s *APIServer) upsertNamedGroupRow(ctx context.Context, op groupRowUpsert) 
 
 func (s *APIServer) queryGroupMemberSlice(ctx context.Context, spec groupStoreSpec, groupName string) []string {
 	memTable := resolveTableName(s.dialect, spec.memberTable)
-	memQuery := fmt.Sprintf("SELECT %s FROM %s WHERE LOWER(group_name) = LOWER(%s) ORDER BY %s ASC", spec.memberCol, memTable, Placeholder(s.dialect, 1), spec.memberCol)
+	memQuery := buildSQL("SELECT ", spec.memberCol, " FROM ", memTable, " WHERE LOWER(group_name) = LOWER(", Placeholder(s.dialect, 1), ") ORDER BY ", spec.memberCol, " ASC")
 	rows, err := s.db.QueryContext(ctx, memQuery, groupName)
 	members := []string{}
 	if err != nil {
@@ -479,9 +482,10 @@ func (s *APIServer) addNamedGroupMember(ctx context.Context, groupName, memberNa
 	}
 
 	memTable := resolveTableName(s.dialect, spec.memberTable)
-	checkQuery := fmt.Sprintf(
-		"SELECT %s FROM %s WHERE LOWER(group_name) = LOWER(%s) AND LOWER(%s) = LOWER(%s)",
-		spec.memberCol, memTable, Placeholder(s.dialect, 1), spec.memberCol, Placeholder(s.dialect, 2),
+	checkQuery := buildSQL(
+		"SELECT ", spec.memberCol, " FROM ", memTable,
+		" WHERE LOWER(group_name) = LOWER(", Placeholder(s.dialect, 1),
+		") AND LOWER(", spec.memberCol, ") = LOWER(", Placeholder(s.dialect, 2), ")",
 	)
 	var existing string
 	if err := s.db.QueryRowContext(ctx, checkQuery, canonicalGroup, memberName).Scan(&existing); err == nil {
@@ -497,9 +501,10 @@ func (s *APIServer) removeNamedGroupMember(ctx context.Context, groupName, membe
 	groupName = strings.TrimSpace(groupName)
 	memberName = strings.TrimSpace(memberName)
 	memTable := resolveTableName(s.dialect, spec.memberTable)
-	query := fmt.Sprintf(
-		"DELETE FROM %s WHERE LOWER(group_name) = LOWER(%s) AND LOWER(%s) = LOWER(%s)",
-		memTable, Placeholder(s.dialect, 1), spec.memberCol, Placeholder(s.dialect, 2),
+	query := buildSQL(
+		"DELETE FROM ", memTable,
+		" WHERE LOWER(group_name) = LOWER(", Placeholder(s.dialect, 1),
+		") AND LOWER(", spec.memberCol, ") = LOWER(", Placeholder(s.dialect, 2), ")",
 	)
 	res, err := s.db.ExecContext(ctx, query, groupName, memberName)
 	if err != nil {
@@ -554,7 +559,7 @@ func (s *APIServer) UpsertAPIGroup(ctx context.Context, name, description string
 func (s *APIServer) GetAPIGroup(ctx context.Context, name string) (*APIGroup, error) {
 	name = strings.TrimSpace(name)
 	table := resolveTableName(s.dialect, TableAPIGroups)
-	query := fmt.Sprintf("SELECT id, name, COALESCE(description, '') FROM %s WHERE LOWER(name) = LOWER(%s)", table, Placeholder(s.dialect, 1))
+	query := buildSQL("SELECT id, name, COALESCE(description, '') FROM ", table, " WHERE LOWER(name) = LOWER(", Placeholder(s.dialect, 1), ")")
 
 	var grp APIGroup
 	if err := s.db.QueryRowContext(ctx, query, name).Scan(&grp.ID, &grp.Name, &grp.Description); err != nil {
@@ -663,9 +668,9 @@ func (s *APIServer) UpsertPipelineGroup(ctx context.Context, name, description, 
 func (s *APIServer) GetPipelineGroup(ctx context.Context, name string) (*PipelineGroup, error) {
 	name = strings.TrimSpace(name)
 	table := resolveTableName(s.dialect, TablePipelineGroups)
-	query := fmt.Sprintf(
-		"SELECT id, name, COALESCE(description, ''), COALESCE(name_pattern, '') FROM %s WHERE LOWER(name) = LOWER(%s)",
-		table, Placeholder(s.dialect, 1),
+	query := buildSQL(
+		"SELECT id, name, COALESCE(description, ''), COALESCE(name_pattern, '') FROM ",
+		table, " WHERE LOWER(name) = LOWER(", Placeholder(s.dialect, 1), ")",
 	)
 
 	var grp PipelineGroup
@@ -813,14 +818,13 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 	}
 
 	table := resolveTableName(s.dialect, TablePipelineACL)
-	findQuery := fmt.Sprintf(
-		"SELECT id FROM %s WHERE LOWER(principal_type) = LOWER(%s) AND LOWER(principal_name) = LOWER(%s) AND LOWER(target_type) = LOWER(%s) AND LOWER(target_name) = LOWER(%s) AND LOWER(effect) = LOWER(%s)",
-		table,
-		Placeholder(s.dialect, 1),
-		Placeholder(s.dialect, 2),
-		Placeholder(s.dialect, 3),
-		Placeholder(s.dialect, 4),
-		Placeholder(s.dialect, 5),
+	findQuery := buildSQL(
+		"SELECT id FROM ", table,
+		" WHERE LOWER(principal_type) = LOWER(", Placeholder(s.dialect, 1),
+		") AND LOWER(principal_name) = LOWER(", Placeholder(s.dialect, 2),
+		") AND LOWER(target_type) = LOWER(", Placeholder(s.dialect, 3),
+		") AND LOWER(target_name) = LOWER(", Placeholder(s.dialect, 4),
+		") AND LOWER(effect) = LOWER(", Placeholder(s.dialect, 5), ")",
 	)
 
 	var existingID int64
@@ -830,9 +834,11 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 	}
 
 	if err == nil && existingID > 0 {
-		updQuery := fmt.Sprintf(
-			"UPDATE %s SET permissions = %s, description = %s WHERE id = %s",
-			table, Placeholder(s.dialect, 1), Placeholder(s.dialect, 2), Placeholder(s.dialect, 3),
+		updQuery := buildSQL(
+			"UPDATE ", table,
+			" SET permissions = ", Placeholder(s.dialect, 1),
+			", description = ", Placeholder(s.dialect, 2),
+			" WHERE id = ", Placeholder(s.dialect, 3),
 		)
 		if _, err := s.db.ExecContext(ctx, updQuery, norm.Permissions, norm.Description, existingID); err != nil {
 			return nil, fmt.Errorf("failed updating ACL #%d in %s: %w", existingID, table, err)
@@ -863,17 +869,16 @@ func (s *APIServer) UpdatePipelineACLByID(ctx context.Context, id int64, rule Pi
 	}
 
 	table := resolveTableName(s.dialect, TablePipelineACL)
-	updQuery := fmt.Sprintf(
-		"UPDATE %s SET principal_type = %s, principal_name = %s, target_type = %s, target_name = %s, permissions = %s, effect = %s, description = %s WHERE id = %s",
-		table,
-		Placeholder(s.dialect, 1),
-		Placeholder(s.dialect, 2),
-		Placeholder(s.dialect, 3),
-		Placeholder(s.dialect, 4),
-		Placeholder(s.dialect, 5),
-		Placeholder(s.dialect, 6),
-		Placeholder(s.dialect, 7),
-		Placeholder(s.dialect, 8),
+	updQuery := buildSQL(
+		"UPDATE ", table,
+		" SET principal_type = ", Placeholder(s.dialect, 1),
+		", principal_name = ", Placeholder(s.dialect, 2),
+		", target_type = ", Placeholder(s.dialect, 3),
+		", target_name = ", Placeholder(s.dialect, 4),
+		", permissions = ", Placeholder(s.dialect, 5),
+		", effect = ", Placeholder(s.dialect, 6),
+		", description = ", Placeholder(s.dialect, 7),
+		" WHERE id = ", Placeholder(s.dialect, 8),
 	)
 	res, err := s.db.ExecContext(ctx, updQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Permissions, norm.Effect, norm.Description, id)
 	if err != nil {
@@ -933,7 +938,6 @@ func (s *APIServer) listPipelineACLsInternal(ctx context.Context, principalType,
 	if strings.TrimSpace(targetName) != "" {
 		clauses = append(clauses, fmt.Sprintf("LOWER(target_name) = LOWER(%s)", Placeholder(s.dialect, argIdx)))
 		args = append(args, strings.TrimSpace(targetName))
-		argIdx++
 	}
 
 	whereSQL := ""
@@ -941,9 +945,9 @@ func (s *APIServer) listPipelineACLsInternal(ctx context.Context, principalType,
 		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
 	}
 
-	query := fmt.Sprintf(
-		"SELECT id, principal_type, principal_name, target_type, target_name, permissions, COALESCE(effect, 'allow'), COALESCE(description, '') FROM %s%s ORDER BY id ASC",
-		table, whereSQL,
+	query := buildSQL(
+		"SELECT id, principal_type, principal_name, target_type, target_name, permissions, COALESCE(effect, 'allow'), COALESCE(description, '') FROM ",
+		table, whereSQL, " ORDER BY id ASC",
 	)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
