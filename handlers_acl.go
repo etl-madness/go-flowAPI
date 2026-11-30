@@ -161,9 +161,14 @@ func (s *APIServer) authorizeExistingPipelineItem(
 		if byID {
 			probeName = ""
 		}
-		allowedIfExisted, reason, _ := s.EvaluatePipelineAccess(r.Context(), user, probeName, nil, reqAction)
+		allowedIfExisted, reason, evalErr := s.EvaluatePipelineAccess(r.Context(), user, probeName, nil, reqAction)
+		if evalErr != nil {
+			s.recordArtifactAudit(r, authUser, auditEvt, "pipeline", auditTarget, http.StatusInternalServerError, auditStatusError, start, evalErr.Error())
+			writeJSONError(w, http.StatusInternalServerError, evalErr.Error())
+			return false
+		}
 		if allowedIfExisted {
-			s.recordArtifactAudit(r, authUser, auditEvt, "pipeline", auditTarget, http.StatusNotFound, "ERROR", start, err.Error())
+			s.recordArtifactAudit(r, authUser, auditEvt, "pipeline", auditTarget, http.StatusNotFound, auditStatusError, start, err.Error())
 			writeJSONError(w, http.StatusNotFound, err.Error())
 			return false
 		}
@@ -171,7 +176,7 @@ func (s *APIServer) authorizeExistingPipelineItem(
 		return false
 	}
 	if err != nil {
-		s.recordArtifactAudit(r, authUser, auditEvt, "pipeline", auditTarget, http.StatusInternalServerError, "ERROR", start, err.Error())
+		s.recordArtifactAudit(r, authUser, auditEvt, "pipeline", auditTarget, http.StatusInternalServerError, auditStatusError, start, err.Error())
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return false
 	}
@@ -225,6 +230,64 @@ func (s *APIServer) filterRunsForUser(ctx context.Context, user *APIUser, runs [
 	return filtered, nil
 }
 
+// lookupRunFilePathsByID resolves run_id -> file_path specifically for the distinct run IDs referenced by events,
+// avoiding truncation when total runs exceed a fixed limit.
+func (s *APIServer) lookupRunFilePathsByID(ctx context.Context, events []PipelineEventRecord) (map[string]string, error) {
+	uniqueIDs := make([]string, 0, len(events))
+	seen := make(map[string]struct{}, len(events))
+	for _, ev := range events {
+		id := strings.TrimSpace(ev.RunID)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+
+	result := make(map[string]string, len(uniqueIDs))
+	if len(uniqueIDs) == 0 || s == nil || s.db == nil {
+		return result, nil
+	}
+
+	table := resolveTableName(s.dialect, TablePipelineRuns)
+	const batchSize = 200
+	for start := 0; start < len(uniqueIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		batch := uniqueIDs[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = Placeholder(s.dialect, i+1)
+			args[i] = id
+		}
+		query := buildSQL(
+			"SELECT run_id, COALESCE(file_path, '') FROM ", table,
+			" WHERE run_id IN (", strings.Join(placeholders, ", "), ")",
+		)
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var rID, fp string
+			if scanErr := rows.Scan(&rID, &fp); scanErr == nil {
+				result[strings.TrimSpace(rID)] = fp
+			}
+		}
+		rowErr := rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return result, nil
+}
+
 func (s *APIServer) filterEventsForUser(ctx context.Context, user *APIUser, events []PipelineEventRecord) ([]PipelineEventRecord, error) {
 	if user == nil || !user.IsActive {
 		return []PipelineEventRecord{}, nil
@@ -242,21 +305,17 @@ func (s *APIServer) filterEventsForUser(ctx context.Context, user *APIUser, even
 		return events, nil
 	}
 
-	runs, runErr := s.QueryPipelineRuns(ctx, "", 1000)
+	filePathByRunID, runErr := s.lookupRunFilePathsByID(ctx, events)
 	if runErr != nil {
 		if hasGlobalRead {
 			return events, nil
 		}
 		return []PipelineEventRecord{}, nil
 	}
-	filePathByRunID := make(map[string]string, len(runs))
-	for _, r := range runs {
-		filePathByRunID[r.RunID] = r.FilePath
-	}
 
 	filtered := make([]PipelineEventRecord, 0, len(events))
 	for _, ev := range events {
-		fp, knownRun := filePathByRunID[ev.RunID]
+		fp, knownRun := filePathByRunID[strings.TrimSpace(ev.RunID)]
 		if (!knownRun && hasGlobalRead) || (knownRun && canViewTelemetryForPipelinePath(snap, user, fp, hasGlobalRead, strict)) {
 			filtered = append(filtered, ev)
 		}
@@ -755,11 +814,16 @@ func (s *APIServer) handleEffectivePermissions(w http.ResponseWriter, r *http.Re
 		if inspectName == "" {
 			inspectName = caller.Username
 		}
+		_, inspectShort, _ := splitADPrincipal(inspectName)
 		simPerm := PermScoped
 		simActive := true
 		if users, err := s.ListAPIUsers(r.Context()); err == nil {
 			for _, u := range users {
-				if strings.EqualFold(u.Username, inspectName) {
+				rowName := strings.TrimSpace(u.Username)
+				_, rowShort, _ := splitADPrincipal(rowName)
+				if strings.EqualFold(rowName, inspectName) ||
+					(inspectShort != "" && strings.EqualFold(rowName, inspectShort)) ||
+					(rowShort != "" && strings.EqualFold(rowShort, inspectShort) && !strings.Contains(rowName, "\\")) {
 					simPerm = u.Permission
 					simActive = u.IsActive
 					break

@@ -117,6 +117,34 @@ func isMissingTableError(err error) bool {
 		strings.Contains(msg, "table or view does not exist")
 }
 
+// expandPrincipalVariants returns deduplicated lowercase forms of an AD/local principal:
+// full name ("corp\alice" or "alice@corp.com") plus its short name ("alice") when qualified.
+func expandPrincipalVariants(principal string) []string {
+	trimmed := strings.TrimSpace(principal)
+	if trimmed == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, 2)
+	var out []string
+	add := func(v string) {
+		k := strings.ToLower(strings.TrimSpace(v))
+		if k == "" {
+			return
+		}
+		if _, exists := seen[k]; !exists {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	add(trimmed)
+	if idx := strings.LastIndex(trimmed, "\\"); idx >= 0 && idx+1 < len(trimmed) {
+		add(trimmed[idx+1:])
+	} else if atIdx := strings.Index(trimmed, "@"); atIdx > 0 && atIdx+1 < len(trimmed) {
+		add(trimmed[:atIdx])
+	}
+	return out
+}
+
 // NormalizeACLActions validates and canonicalizes a comma-separated granular permissions string.
 func NormalizeACLActions(rawPerms string) (string, map[string]bool, error) {
 	if strings.TrimSpace(rawPerms) == "" {
@@ -233,40 +261,35 @@ func matchPipelinePattern(pattern, pipelineName string) bool {
 // 1. User Group Store Operations (TableAPIGroups & TableAPIUserGroups)
 // =============================================================================
 
-// ListGroupsForUser returns all local API groups assigned to username (or short username for DOMAIN\user).
+// ListGroupsForUser returns all local API groups assigned to username (including DOMAIN\user and UPN short forms).
 // Returns nil without error if TableAPIUserGroups has not been provisioned yet.
 func (s *APIServer) ListGroupsForUser(ctx context.Context, username string) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	username = strings.TrimSpace(username)
-	if username == "" {
+	variants := expandPrincipalVariants(username)
+	if len(variants) == 0 {
 		return nil, nil
-	}
-
-	shortUser := username
-	if idx := strings.LastIndex(username, "\\"); idx >= 0 && idx+1 < len(username) {
-		shortUser = username[idx+1:]
 	}
 
 	table := resolveTableName(s.dialect, TableAPIUserGroups)
 	var rows *sql.Rows
 	var err error
-	if !strings.EqualFold(shortUser, username) {
+	if len(variants) > 1 {
 		query := buildSQL(
 			"SELECT group_name FROM ", table,
 			" WHERE LOWER(username) = LOWER(", Placeholder(s.dialect, 1),
 			") OR LOWER(username) = LOWER(", Placeholder(s.dialect, 2),
 			") ORDER BY group_name ASC",
 		)
-		rows, err = s.db.QueryContext(ctx, query, username, shortUser)
+		rows, err = s.db.QueryContext(ctx, query, variants[0], variants[1])
 	} else {
 		query := buildSQL(
 			"SELECT group_name FROM ", table,
 			" WHERE LOWER(username) = LOWER(", Placeholder(s.dialect, 1),
 			") ORDER BY group_name ASC",
 		)
-		rows, err = s.db.QueryContext(ctx, query, username)
+		rows, err = s.db.QueryContext(ctx, query, variants[0])
 	}
 	if err != nil {
 		if isMissingTableError(err) {
@@ -298,7 +321,7 @@ func (s *APIServer) ListGroupsForUser(ctx context.Context, username string) ([]s
 
 // HasWindowsACLOrGroupRegistration checks whether a Windows/AD user or any of their groups
 // appears in TableAPIUserGroups or TablePipelineACL, allowing authentication as a 'scoped' principal
-// without requiring a separate row in TableAPIUsers.
+// without requiring a separate row in TableAPIUsers. Does not mutate caller-provided maps.
 func (s *APIServer) HasWindowsACLOrGroupRegistration(ctx context.Context, windowsUser, shortUser string, groupSet map[string]struct{}) (bool, []string) {
 	if s == nil || s.db == nil {
 		return false, nil
@@ -313,10 +336,25 @@ func (s *APIServer) HasWindowsACLOrGroupRegistration(ctx context.Context, window
 		}
 	}
 
+	userLookup := make(map[string]struct{}, 4)
+	for _, v := range expandPrincipalVariants(windowsUser) {
+		userLookup[v] = struct{}{}
+	}
+	for _, v := range expandPrincipalVariants(shortUser) {
+		userLookup[v] = struct{}{}
+	}
+
+	effectiveGroupLookup := make(map[string]struct{}, len(groupSet)+4)
+	for g := range groupSet {
+		for _, v := range expandPrincipalVariants(g) {
+			effectiveGroupLookup[v] = struct{}{}
+		}
+	}
+
 	if dbGroups, err := s.ListGroupsForUser(ctx, windowsUser); err == nil && len(dbGroups) > 0 {
 		for _, g := range dbGroups {
 			addMatch("group:" + g)
-			groupSet[strings.ToLower(g)] = struct{}{}
+			effectiveGroupLookup[strings.ToLower(g)] = struct{}{}
 		}
 	}
 
@@ -331,12 +369,15 @@ func (s *APIServer) HasWindowsACLOrGroupRegistration(ctx context.Context, window
 			}
 			pType = strings.ToLower(strings.TrimSpace(pType))
 			pName = strings.TrimSpace(pName)
+			if pName == "" {
+				continue
+			}
 			if pType == PrincipalUser {
-				if strings.EqualFold(pName, windowsUser) || strings.EqualFold(pName, shortUser) {
+				if _, ok := userLookup[strings.ToLower(pName)]; ok {
 					addMatch(pName)
 				}
 			} else if pType == PrincipalGroup {
-				if _, ok := groupSet[strings.ToLower(pName)]; ok {
+				if _, ok := effectiveGroupLookup[strings.ToLower(pName)]; ok {
 					addMatch(pName)
 				}
 			}
@@ -388,10 +429,16 @@ type groupRowUpsert struct {
 }
 
 func (s *APIServer) upsertNamedGroupRow(ctx context.Context, op groupRowUpsert) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed starting transaction for %s: %w", op.label, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	table := resolveTableName(s.dialect, op.tableKey)
 	var existingID int64
 	checkQuery := buildSQL("SELECT id FROM ", table, " WHERE LOWER(name) = LOWER(", Placeholder(s.dialect, 1), ")")
-	err := s.db.QueryRowContext(ctx, checkQuery, op.name).Scan(&existingID)
+	err = tx.QueryRowContext(ctx, checkQuery, op.name).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed querying %s: %w", table, err)
 	}
@@ -403,17 +450,17 @@ func (s *APIServer) upsertNamedGroupRow(ctx context.Context, op groupRowUpsert) 
 		}
 		updQuery := buildSQL("UPDATE ", table, " SET ", strings.Join(setParts, ", "), " WHERE id = ", Placeholder(s.dialect, len(op.updateCols)+1))
 		args := append(append([]any{}, op.updateArgs...), existingID)
-		if _, err := s.db.ExecContext(ctx, updQuery, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, updQuery, args...); err != nil {
 			return fmt.Errorf("failed updating %s %q in %s: %w", op.label, op.name, table, err)
 		}
-		return nil
+		return tx.Commit()
 	}
 
 	insQuery := BuildInsertQuery(s.dialect, op.tableKey, op.insertCols)
-	if _, err := s.db.ExecContext(ctx, insQuery, op.insertArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, insQuery, op.insertArgs...); err != nil {
 		return fmt.Errorf("failed creating %s %q in %s: %w", op.label, op.name, table, err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *APIServer) queryGroupMemberSlice(ctx context.Context, spec groupStoreSpec, groupName string) []string {
@@ -465,7 +512,7 @@ func (s *APIServer) deleteNamedGroup(ctx context.Context, name string, spec grou
 		aclTypeCol:  spec.aclTypeCol,
 		aclTypeVal:  spec.aclTypeVal,
 		aclNameCol:  spec.aclNameCol,
-	}, name)
+	}, []string{name})
 	return nil
 }
 
@@ -516,16 +563,32 @@ func (s *APIServer) removeNamedGroupMember(ctx context.Context, groupName, membe
 	return nil
 }
 
-func (s *APIServer) cleanupEntityReferences(ctx context.Context, spec groupStoreSpec, target string) {
-	if s == nil || s.db == nil || strings.TrimSpace(target) == "" {
+func (s *APIServer) cleanupEntityReferences(ctx context.Context, spec groupStoreSpec, targets []string) {
+	if s == nil || s.db == nil || len(targets) == 0 {
 		return
 	}
-	p1 := Placeholder(s.dialect, 1)
 	memTable := resolveTableName(s.dialect, spec.memberTable)
-	_, _ = s.db.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE LOWER(%s) = LOWER(%s)", memTable, spec.memberCol, p1), target)
-
 	aclTable := resolveTableName(s.dialect, TablePipelineACL)
-	_, _ = s.db.ExecContext(ctx, fmt.Sprintf("DELETE FROM %s WHERE LOWER(%s) = '%s' AND LOWER(%s) = LOWER(%s)", aclTable, spec.aclTypeCol, spec.aclTypeVal, spec.aclNameCol, p1), target)
+	p1 := Placeholder(s.dialect, 1)
+	p2 := Placeholder(s.dialect, 2)
+
+	for _, rawTarget := range targets {
+		target := strings.TrimSpace(rawTarget)
+		if target == "" {
+			continue
+		}
+		_, _ = s.db.ExecContext(
+			ctx,
+			buildSQL("DELETE FROM ", memTable, " WHERE LOWER(", spec.memberCol, ") = LOWER(", p1, ")"),
+			target,
+		)
+		_, _ = s.db.ExecContext(
+			ctx,
+			buildSQL("DELETE FROM ", aclTable, " WHERE LOWER(", spec.aclTypeCol, ") = LOWER(", p1, ") AND LOWER(", spec.aclNameCol, ") = LOWER(", p2, ")"),
+			spec.aclTypeVal,
+			target,
+		)
+	}
 }
 
 // UpsertAPIGroup creates or updates a user group in TableAPIGroups and optionally adds initial members.
@@ -747,10 +810,11 @@ func (s *APIServer) CleanupPipelineReferences(ctx context.Context, pipelineName 
 		aclTypeCol:  "target_type",
 		aclTypeVal:  TargetPipeline,
 		aclNameCol:  "target_name",
-	}, pipelineName)
+	}, []string{pipelineName})
 }
 
-// CleanupUserReferences removes user group memberships and direct user ACL entries when a user is deleted.
+// CleanupUserReferences removes user group memberships and direct user ACL entries when a user is deleted
+// (cleaning up both full DOMAIN\user / UPN forms and short username forms).
 func (s *APIServer) CleanupUserReferences(ctx context.Context, username string) {
 	s.cleanupEntityReferences(ctx, groupStoreSpec{
 		memberTable: TableAPIUserGroups,
@@ -758,7 +822,7 @@ func (s *APIServer) CleanupUserReferences(ctx context.Context, username string) 
 		aclTypeCol:  "principal_type",
 		aclTypeVal:  PrincipalUser,
 		aclNameCol:  "principal_name",
-	}, username)
+	}, expandPrincipalVariants(username))
 }
 
 // =============================================================================
@@ -817,6 +881,12 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 		return nil, err
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed starting transaction for ACL upsert: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	table := resolveTableName(s.dialect, TablePipelineACL)
 	findQuery := buildSQL(
 		"SELECT id FROM ", table,
@@ -828,7 +898,7 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 	)
 
 	var existingID int64
-	err = s.db.QueryRowContext(ctx, findQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Effect).Scan(&existingID)
+	err = tx.QueryRowContext(ctx, findQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Effect).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("failed querying %s: %w", table, err)
 	}
@@ -840,8 +910,11 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 			", description = ", Placeholder(s.dialect, 2),
 			" WHERE id = ", Placeholder(s.dialect, 3),
 		)
-		if _, err := s.db.ExecContext(ctx, updQuery, norm.Permissions, norm.Description, existingID); err != nil {
+		if _, err := tx.ExecContext(ctx, updQuery, norm.Permissions, norm.Description, existingID); err != nil {
 			return nil, fmt.Errorf("failed updating ACL #%d in %s: %w", existingID, table, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
 		}
 		norm.ID = existingID
 		return &norm, nil
@@ -850,11 +923,14 @@ func (s *APIServer) UpsertPipelineACL(ctx context.Context, rule PipelineACL) (*P
 	insQuery := BuildInsertQuery(s.dialect, TablePipelineACL, []string{
 		"principal_type", "principal_name", "target_type", "target_name", "permissions", "effect", "description",
 	})
-	if _, err := s.db.ExecContext(ctx, insQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Permissions, norm.Effect, norm.Description); err != nil {
+	if _, err := tx.ExecContext(ctx, insQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Permissions, norm.Effect, norm.Description); err != nil {
 		return nil, fmt.Errorf("failed inserting ACL into %s: %w", table, err)
 	}
 
-	_ = s.db.QueryRowContext(ctx, findQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Effect).Scan(&norm.ID)
+	_ = tx.QueryRowContext(ctx, findQuery, norm.PrincipalType, norm.PrincipalName, norm.TargetType, norm.TargetName, norm.Effect).Scan(&norm.ID)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &norm, nil
 }
 
@@ -1053,26 +1129,13 @@ func principalSetsForUser(user *APIUser) (userSet map[string]struct{}, groupSet 
 	userSet = make(map[string]struct{}, 4)
 	groupSet = make(map[string]struct{}, len(user.Groups)*2+4)
 
-	uname := strings.TrimSpace(user.Username)
-	userDomain := ""
-	if uname != "" {
-		userSet[strings.ToLower(uname)] = struct{}{}
-		if idx := strings.LastIndex(uname, `\`); idx >= 0 && idx+1 < len(uname) {
-			userDomain = uname[:idx]
-			userSet[strings.ToLower(uname[idx+1:])] = struct{}{}
-		}
+	for _, variant := range expandPrincipalVariants(user.Username) {
+		userSet[variant] = struct{}{}
 	}
 
 	for _, g := range user.Groups {
-		trimmed := strings.TrimSpace(g)
-		if trimmed == "" {
-			continue
-		}
-		groupSet[strings.ToLower(trimmed)] = struct{}{}
-		if slashIdx := strings.LastIndex(trimmed, `\`); slashIdx >= 0 && slashIdx+1 < len(trimmed) {
-			groupSet[strings.ToLower(trimmed[slashIdx+1:])] = struct{}{}
-		} else if userDomain != "" {
-			groupSet[strings.ToLower(userDomain+`\`+trimmed)] = struct{}{}
+		for _, variant := range expandPrincipalVariants(g) {
+			groupSet[variant] = struct{}{}
 		}
 	}
 	return userSet, groupSet
@@ -1153,18 +1216,21 @@ func (snap *aclSnapshot) evaluate(user *APIUser, pipelineName string, candidateG
 	// If candidateGroups are requested and user is not allowed globally ('*') or directly on the pipeline name
 	// (or via legacy global write), every requested candidate group must be covered by an allow ACL.
 	if len(candidateGroups) > 0 && (action == ActionCreate || action == ActionUpdate) {
-		hasDirectOrWildcard := false
+		var directOrWildcardRule *PipelineACL
 		allowedGroupSet := make(map[string]struct{})
-		for _, rule := range matchedAllows {
+		for i := range matchedAllows {
+			rule := &matchedAllows[i]
 			tt := strings.ToLower(strings.TrimSpace(rule.TargetType))
 			if tt == TargetWildcard || tt == TargetPipeline {
-				hasDirectOrWildcard = true
+				if directOrWildcardRule == nil {
+					directOrWildcardRule = rule
+				}
 			} else if tt == TargetPipelineGroup {
 				allowedGroupSet[strings.ToLower(strings.TrimSpace(rule.TargetName))] = struct{}{}
 			}
 		}
-		if hasDirectOrWildcard {
-			return true, fmt.Sprintf("allowed by ACL #%d", matchedAllows[0].ID)
+		if directOrWildcardRule != nil {
+			return true, fmt.Sprintf("allowed by ACL #%d (%s:%s -> %s:%s)", directOrWildcardRule.ID, directOrWildcardRule.PrincipalType, directOrWildcardRule.PrincipalName, directOrWildcardRule.TargetType, directOrWildcardRule.TargetName)
 		}
 		if !strictACL && legacyGlobalAllowsAction(user, action) {
 			return true, "allowed by global user permission"
@@ -1337,18 +1403,16 @@ func (s *APIServer) ComputeEffectivePermissionsSummary(ctx context.Context, targ
 
 	uname := ""
 	gperm := ""
-	isScopedRole := false
 	if targetUser != nil {
 		uname = targetUser.Username
 		gperm = targetUser.Permission
-		isScopedRole = normalizePermToken(targetUser.Permission) == PermScoped
 	}
 
 	return &EffectivePermissionsSummary{
 		Username:              uname,
 		GlobalPermission:      gperm,
 		Groups:                groups,
-		StrictACL:             strict || isScopedRole,
+		StrictACL:             strict,
 		CanCreateUngrouped:    canCreateUngrouped,
 		CreatableGroups:       creatableGroups,
 		CanExecuteInlineXML:   canExecuteInline,

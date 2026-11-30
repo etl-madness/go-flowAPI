@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/user"
@@ -32,6 +33,7 @@ const (
 	WindowsAutoHostUserMarker   = "__AUTO_HOST__"
 	HeaderWindowsUser           = "X-Flow-Windows-User"
 	HeaderWindowsGroups         = "X-Flow-Windows-Groups"
+	HeaderWindowsProxySecret    = "X-Flow-Proxy-Secret"
 )
 
 // APIUser represents a row in TableAPIUsers (dbo.flow_api_users) enriched with resolved group memberships.
@@ -60,10 +62,13 @@ func UserFromContext(ctx context.Context) *APIUser {
 
 // HasPermission checks if the user's permission string grants the required capability.
 // Supported role values in TableAPIUsers.permission:
+//   - "scoped"         (or "granular", "acl", "none"):  pipeline access governed strictly by TablePipelineACL
 //   - "execution-only" (or "execution_only", "execute"): can execute/validate pipelines and read/list/export artifacts & logs
 //   - "read-only"      (or "read_only", "read"):        can read/list/export artifacts and query logs
-//   - "write" / "upload" (or "write-only", "read-write"): can upload/create/update/delete/read artifacts
+//   - "upload"         (or "upload-only"):              can upload/create/update/read artifacts (cannot delete)
+//   - "write"          (or "write-only", "read-write"): can upload/create/update/delete/read artifacts
 //   - "all"            (or "admin", "*"):               full access to all endpoints
+//
 // Multiple permissions may also be combined with commas (e.g. "read-only,execution-only").
 func (u *APIUser) HasPermission(required string) bool {
 	if u == nil || !u.IsActive {
@@ -83,12 +88,17 @@ func (u *APIUser) HasPermission(required string) bool {
 				return true
 			}
 		case PermReadOnly:
-			// "read-only", "execution-only", and "write"/"upload" can read artifacts and logs
+			// "read-only", "execution-only", "upload", and "write" can read artifacts and logs
 			if tok == PermReadOnly || tok == PermExecutionOnly || tok == PermWrite || tok == PermUpload {
 				return true
 			}
-		case PermWrite, PermUpload:
-			if tok == PermWrite || tok == PermUpload {
+		case PermUpload:
+			if tok == PermUpload || tok == PermWrite {
+				return true
+			}
+		case PermWrite:
+			// Only explicit "write" grants destructive artifact operations (DELETE)
+			if tok == PermWrite {
 				return true
 			}
 		case PermExecutionOnly:
@@ -255,17 +265,36 @@ func HashPasswordBcrypt(password string) (string, error) {
 	return string(b), nil
 }
 
-// AuthenticateUser looks up username in TableAPIUsers and verifies the password.
+// splitADPrincipal splits "DOMAIN\user" or "user@domain.com" into domain, shortName, and canonical full form.
+func splitADPrincipal(principal string) (domain, shortName, full string) {
+	full = strings.TrimSpace(principal)
+	if full == "" {
+		return "", "", ""
+	}
+	if idx := strings.LastIndex(full, "\\"); idx >= 0 && idx+1 < len(full) {
+		return strings.TrimSpace(full[:idx]), strings.TrimSpace(full[idx+1:]), full
+	}
+	if atIdx := strings.Index(full, "@"); atIdx > 0 && atIdx+1 < len(full) {
+		return strings.TrimSpace(full[atIdx+1:]), strings.TrimSpace(full[:atIdx]), full
+	}
+	return "", full, full
+}
+
+// AuthenticateUser looks up username in TableAPIUsers (case-insensitively) and verifies the password.
 func (s *APIServer) AuthenticateUser(ctx context.Context, username, password string) (*APIUser, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not initialized")
+	}
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, fmt.Errorf("username is required")
 	}
 	table := resolveTableName(s.dialect, TableAPIUsers)
 	ph := Placeholder(s.dialect, 1)
 
 	query := buildSQL(
 		"SELECT username, password_hash, permission, is_active, COALESCE(description, '') FROM ",
-		table, " WHERE username = ", ph,
+		table, " WHERE LOWER(username) = LOWER(", ph, ")",
 	)
 
 	var user APIUser
@@ -310,14 +339,47 @@ func isContainerOrAutoUser(u string) bool {
 	return false
 }
 
-// resolveWindowsUserAndGroups resolves the active host Windows identity when windowsUser is "__AUTO_HOST__"
-// or a Linux container service account (e8be6e800f93\app), and enriches windowsGroups with the user's
-// Windows / Active Directory group memberships from the host OS.
-func resolveWindowsUserAndGroups(windowsUser string, windowsGroups []string) (string, []string) {
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isTrustedWindowsHeaderRequest verifies that forwarded X-Flow-Windows-* headers originate
+// either from a local loopback client or from an upstream authenticating reverse proxy
+// presenting a valid shared secret configured via FLOW_WINDOWS_PROXY_SECRET.
+func (s *APIServer) isTrustedWindowsHeaderRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	expectedSecret := strings.TrimSpace(os.Getenv("FLOW_WINDOWS_PROXY_SECRET"))
+	if expectedSecret != "" {
+		providedSecret := strings.TrimSpace(r.Header.Get(HeaderWindowsProxySecret))
+		if providedSecret == "" {
+			return false
+		}
+		expDigest := sha256.Sum256([]byte(expectedSecret))
+		provDigest := sha256.Sum256([]byte(providedSecret))
+		return subtle.ConstantTimeCompare(expDigest[:], provDigest[:]) == 1
+	}
+	// When no proxy secret is configured, only trust local loopback calls (e.g., local CLI/agent)
+	return isLoopbackRemoteAddr(r.RemoteAddr)
+}
+
+// resolveWindowsUserAndGroups resolves the active host Windows identity when allowAutoHost is true
+// and windowsUser is "__AUTO_HOST__" or a container service account, and enriches windowsGroups
+// with the user's Windows / Active Directory group memberships from the host OS.
+func resolveWindowsUserAndGroups(windowsUser string, windowsGroups []string, allowAutoHost bool) (string, []string) {
 	windowsUser = strings.TrimSpace(windowsUser)
 	var targetOSUser *user.User
 
 	if isContainerOrAutoUser(windowsUser) {
+		if !allowAutoHost {
+			return "", nil
+		}
 		if envWin := strings.TrimSpace(os.Getenv("FLOW_WINDOWS_USER")); envWin != "" {
 			windowsUser = envWin
 		} else if hostUser := strings.TrimSpace(os.Getenv("HOST_USERNAME")); hostUser != "" {
@@ -399,59 +461,41 @@ func resolveWindowsUserAndGroups(windowsUser string, windowsGroups []string) (st
 	return windowsUser, mergedGroups
 }
 
-// AuthenticateWindowsIdentity matches a Windows user (DOMAIN\user or user) or any of their
-// Windows/AD groups (DOMAIN\group) against active entries in TableAPIUsers.
+// AuthenticateWindowsIdentity matches a verified Windows/AD user (DOMAIN\user, user@domain, or user)
+// or any of their AD groups against active entries in TableAPIUsers or TablePipelineACL.
 func (s *APIServer) AuthenticateWindowsIdentity(ctx context.Context, windowsUser string, windowsGroups []string) (*APIUser, error) {
-	return s.AuthenticateWindowsIdentityWithPassword(ctx, windowsUser, "", windowsGroups)
+	return s.authenticateWindowsIdentityInternal(ctx, windowsUser, windowsGroups, false)
 }
 
-// AuthenticateWindowsIdentityWithPassword matches a Windows user (DOMAIN\user or user) or any of their
-// Windows/AD groups (DOMAIN\group) against active entries in TableAPIUsers, optionally verifying a password
-// if the user row has a stored password hash.
-func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context, windowsUser, password string, windowsGroups []string) (*APIUser, error) {
+func (s *APIServer) authenticateWindowsIdentityInternal(ctx context.Context, windowsUser string, windowsGroups []string, allowAutoHost bool) (*APIUser, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not initialized")
 	}
-	windowsUser, windowsGroups = resolveWindowsUserAndGroups(windowsUser, windowsGroups)
+	windowsUser, adGroups := resolveWindowsUserAndGroups(windowsUser, windowsGroups, allowAutoHost)
 	if windowsUser == "" {
 		return nil, fmt.Errorf("windows username is empty")
 	}
 
-	userDomain := ""
-	shortUser := windowsUser
-	if idx := strings.LastIndex(windowsUser, `\`); idx >= 0 && idx+1 < len(windowsUser) {
-		userDomain = windowsUser[:idx]
-		shortUser = windowsUser[idx+1:]
-	}
+	userDomain, shortUser, _ := splitADPrincipal(windowsUser)
 
 	users, err := s.ListAPIUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	if dbGroups, grpErr := s.ListGroupsForUser(ctx, windowsUser); grpErr == nil && len(dbGroups) > 0 {
-		seenExisting := make(map[string]struct{}, len(windowsGroups))
-		for _, g := range windowsGroups {
-			seenExisting[strings.ToLower(strings.TrimSpace(g))] = struct{}{}
-		}
-		for _, g := range dbGroups {
-			if _, exists := seenExisting[strings.ToLower(strings.TrimSpace(g))]; !exists {
-				windowsGroups = append(windowsGroups, g)
-			}
-		}
-	}
-
-	groupSet := make(map[string]struct{}, len(windowsGroups)*2)
-	for _, g := range windowsGroups {
+	// Build AD-only group lookup set BEFORE merging local DB groups so local API group names
+	// cannot collide with or impersonate AD group rows in TableAPIUsers.
+	adGroupSet := make(map[string]struct{}, len(adGroups)*2)
+	for _, g := range adGroups {
 		trimmed := strings.TrimSpace(g)
 		if trimmed == "" {
 			continue
 		}
-		groupSet[strings.ToLower(trimmed)] = struct{}{}
+		adGroupSet[strings.ToLower(trimmed)] = struct{}{}
 		if slashIdx := strings.LastIndex(trimmed, `\`); slashIdx >= 0 && slashIdx+1 < len(trimmed) {
-			groupSet[strings.ToLower(trimmed[slashIdx+1:])] = struct{}{}
-		} else if userDomain != "" {
-			groupSet[strings.ToLower(userDomain+`\`+trimmed)] = struct{}{}
+			adGroupSet[strings.ToLower(trimmed[slashIdx+1:])] = struct{}{}
+		} else if userDomain != "" && !strings.Contains(userDomain, ".") {
+			adGroupSet[strings.ToLower(userDomain+`\`+trimmed)] = struct{}{}
 		}
 	}
 
@@ -466,28 +510,22 @@ func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context,
 			continue
 		}
 
-		isDirectUser := strings.EqualFold(rowName, windowsUser) || strings.EqualFold(rowName, shortUser)
-		_, isGroupMatch := groupSet[strings.ToLower(rowName)]
+		_, rowShort, _ := splitADPrincipal(rowName)
+		isDirectUser := strings.EqualFold(rowName, windowsUser) ||
+			strings.EqualFold(rowName, shortUser) ||
+			(rowShort != "" && strings.EqualFold(rowShort, shortUser) && !strings.Contains(rowName, `\`))
+		_, isGroupMatch := adGroupSet[strings.ToLower(rowName)]
 
 		if !isDirectUser && !isGroupMatch {
 			continue
 		}
 
-		if isDirectUser && !row.IsActive {
-			return nil, fmt.Errorf("windows user %q is disabled in %s", windowsUser, TableAPIUsers)
-		}
+		// Explicitly deny login if either the direct user row or a matched AD group row is disabled
 		if !row.IsActive {
-			continue
-		}
-
-		// Only enforce DB password hash when the row is a non-domain local API user and not a DOMAIN\user Windows principal
-		if isDirectUser && password != "" && password != WindowsIntegratedAuthMarker && !strings.Contains(rowName, `\`) && !strings.Contains(windowsUser, `\`) {
-			stored := strings.TrimSpace(row.PasswordHash)
-			if stored != "" && !strings.EqualFold(stored, "WINDOWS") && !strings.EqualFold(stored, WindowsIntegratedAuthMarker) {
-				if !VerifyPassword(stored, password) {
-					return nil, fmt.Errorf("invalid credentials for %q", windowsUser)
-				}
+			if isDirectUser {
+				return nil, fmt.Errorf("windows user %q is disabled in %s", windowsUser, TableAPIUsers)
 			}
+			return nil, fmt.Errorf("windows group %q is disabled in %s", rowName, TableAPIUsers)
 		}
 
 		matchedPrincipals = append(matchedPrincipals, rowName)
@@ -504,8 +542,41 @@ func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context,
 		}
 	}
 
+	// Combine AD groups with local APIUserGroups for downstream pipeline ACL evaluation
+	effectiveGroups := make([]string, 0, len(adGroups)+8)
+	effectiveGroupSet := make(map[string]struct{}, len(adGroupSet)+8)
+	for k := range adGroupSet {
+		effectiveGroupSet[k] = struct{}{}
+	}
+	seenGroupDisplay := make(map[string]struct{}, len(adGroups)+8)
+	addEffectiveGroup := func(g string) {
+		g = strings.TrimSpace(g)
+		if g == "" {
+			return
+		}
+		k := strings.ToLower(g)
+		effectiveGroupSet[k] = struct{}{}
+		if _, exists := seenGroupDisplay[k]; !exists {
+			seenGroupDisplay[k] = struct{}{}
+			effectiveGroups = append(effectiveGroups, g)
+		}
+	}
+	for _, g := range adGroups {
+		addEffectiveGroup(g)
+	}
+	if dbGroups, grpErr := s.ListGroupsForUser(ctx, windowsUser); grpErr == nil {
+		for _, g := range dbGroups {
+			addEffectiveGroup(g)
+		}
+	}
+
 	if bestRank == 0 && !hasTemplateAdmin && !hasTemplateViewer {
-		if hasACL, aclMatches := s.HasWindowsACLOrGroupRegistration(ctx, windowsUser, shortUser, groupSet); hasACL {
+		// Pass a copy of effectiveGroupSet so HasWindowsACLOrGroupRegistration cannot mutate caller state
+		probeSet := make(map[string]struct{}, len(effectiveGroupSet))
+		for k := range effectiveGroupSet {
+			probeSet[k] = struct{}{}
+		}
+		if hasACL, aclMatches := s.HasWindowsACLOrGroupRegistration(ctx, windowsUser, shortUser, probeSet); hasACL {
 			bestRank = 1 // PermScoped
 			matchedPrincipals = append(matchedPrincipals, aclMatches...)
 		}
@@ -532,7 +603,7 @@ func (s *APIServer) AuthenticateWindowsIdentityWithPassword(ctx context.Context,
 	return &APIUser{
 		Username:    windowsUser,
 		Permission:  resolvedPerm,
-		Groups:      windowsGroups,
+		Groups:      effectiveGroups,
 		IsActive:    true,
 		Description: desc,
 	}, nil
@@ -565,8 +636,8 @@ func parseWindowsGroupsHeader(rawHeader string) []string {
 	return out
 }
 
-// AuthenticateRequest inspects the HTTP request for either Windows Integrated identity/group headers
-// or standard HTTP Basic Auth credentials.
+// AuthenticateRequest inspects the HTTP request for trusted Windows Integrated identity headers
+// or standard HTTP Basic Auth credentials against TableAPIUsers.
 func (s *APIServer) AuthenticateRequest(r *http.Request) (*APIUser, string, bool, error) {
 	winUserHeader := strings.TrimSpace(r.Header.Get(HeaderWindowsUser))
 	basicUser, basicPass, hasBasic := r.BasicAuth()
@@ -576,8 +647,12 @@ func (s *APIServer) AuthenticateRequest(r *http.Request) (*APIUser, string, bool
 		if winUser == "" {
 			winUser = strings.TrimSpace(basicUser)
 		}
+		if !s.isTrustedWindowsHeaderRequest(r) {
+			return nil, winUser, true, fmt.Errorf("untrusted Windows Integrated Auth header: request did not originate from loopback or an authenticated proxy")
+		}
 		groups := parseWindowsGroupsHeader(r.Header.Get(HeaderWindowsGroups))
-		user, err := s.AuthenticateWindowsIdentityWithPassword(r.Context(), winUser, basicPass, groups)
+		allowAutoHost := isLoopbackRemoteAddr(r.RemoteAddr)
+		user, err := s.authenticateWindowsIdentityInternal(r.Context(), winUser, groups, allowAutoHost)
 		if user != nil {
 			winUser = user.Username
 		}
@@ -589,11 +664,6 @@ func (s *APIServer) AuthenticateRequest(r *http.Request) (*APIUser, string, bool
 	}
 
 	user, err := s.AuthenticateUser(r.Context(), basicUser, basicPass)
-	if err != nil && strings.Contains(basicUser, `\`) && basicPass != "" {
-		if winUser, winErr := s.AuthenticateWindowsIdentityWithPassword(r.Context(), basicUser, basicPass, nil); winErr == nil {
-			return winUser, winUser.Username, true, nil
-		}
-	}
 	return user, basicUser, true, err
 }
 
@@ -657,7 +727,7 @@ func (s *APIServer) authenticateOrWrite401(w http.ResponseWriter, r *http.Reques
 	return user, true
 }
 
-// RequireAuth authenticates the request (BasicAuth or Windows Integrated) and attaches *APIUser
+// RequireAuth authenticates the request (BasicAuth or trusted Windows Integrated) and attaches *APIUser
 // (including local & AD group memberships) to the request context for resource-level ACL checks.
 func (s *APIServer) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -672,7 +742,7 @@ func (s *APIServer) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // RequirePermission wraps an http.HandlerFunc with authentication against TableAPIUsers
-// (supporting both BasicAuth and Windows Integrated user/group matching) and enforces
+// (supporting both BasicAuth and trusted Windows Integrated user/group matching) and enforces
 // that the authenticated user holds the required global permission scope.
 func (s *APIServer) RequirePermission(requiredPerm string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
