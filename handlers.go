@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,8 +74,8 @@ func (s *APIServer) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/runs", s.RequireAuth(s.handleListRuns))
 	mux.HandleFunc("/api/v1/logs/events", s.RequireAuth(s.handleListEvents))
 	mux.HandleFunc("/api/v1/events", s.RequireAuth(s.handleListEvents))
-	mux.HandleFunc("/api/v1/logs/api-events", s.RequirePermission(PermReadOnly, s.handleListAPIEvents))
-	mux.HandleFunc("/api/v1/audit", s.RequirePermission(PermReadOnly, s.handleListAPIEvents))
+	mux.HandleFunc("/api/v1/logs/api-events", s.RequirePermission(PermAll, s.handleListAPIEvents))
+	mux.HandleFunc("/api/v1/audit", s.RequirePermission(PermAll, s.handleListAPIEvents))
 
 	// Database Connectivity Test, User Management, Groups & Granular Pipeline ACLs (requires "all")
 	mux.HandleFunc("/api/v1/databases/test", s.RequirePermission(PermAll, s.handleTestDatabase))
@@ -332,11 +333,11 @@ func (s *APIServer) serveArtifactItemCRUD(
 }
 
 type pipelineWriteAuth struct {
-	auditEvent    string
-	name          string
-	allowUpdate   bool
-	groups        []string
-	startedAt     time.Time
+	auditEvent  string
+	name        string
+	allowUpdate bool
+	groups      []string
+	startedAt   time.Time
 }
 
 func (s *APIServer) authorizePipelineWrite(w http.ResponseWriter, r *http.Request, opts pipelineWriteAuth) bool {
@@ -592,6 +593,15 @@ func (s *APIServer) dispatchArtifactRequest(w http.ResponseWriter, r *http.Reque
 	}
 
 	name := parts[1]
+	if unescaped, err := url.PathUnescape(name); err == nil {
+		name = unescaped
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "Artifact name is required")
+		return
+	}
+
 	isExport := len(parts) == 3 && strings.ToLower(parts[2]) == "export"
 	if artifactType == TargetPipeline {
 		if ok := s.authorizeExistingPipelineItem(w, r, user, false, 0, name, isExport, start); !ok {
@@ -1008,6 +1018,14 @@ func (s *APIServer) executeSyncWithTarget(w http.ResponseWriter, r *http.Request
 			s.writeForbiddenAudit(w, r, authUser, artType, artName, authErr.Error(), start)
 			return
 		}
+		if errors.Is(authErr, ErrArtifactNotFound) {
+			s.recordExecutionAudit(r, "pipeline.execute", artType, artName, "", authUser, http.StatusNotFound, "ERROR", start, authErr.Error())
+			writeJSONError(w, http.StatusNotFound, authErr.Error())
+			return
+		}
+		s.recordExecutionAudit(r, "pipeline.execute", artType, artName, "", authUser, http.StatusInternalServerError, "ERROR", start, authErr.Error())
+		writeJSONError(w, http.StatusInternalServerError, authErr.Error())
+		return
 	}
 
 	resp, execErr := s.ExecutePipeline(r.Context(), req, nil)
@@ -1043,32 +1061,42 @@ func (s *APIServer) validateWithTarget(w http.ResponseWriter, r *http.Request, t
 		writeJSONError(w, http.StatusMethodNotAllowed, "Use POST for /api/v1/validate")
 		return
 	}
-	req, _, _, authUser, start, ok := s.prepareExecutionRequest(w, r, targetType, targetID, "validation")
+	req, artType, artName, authUser, start, ok := s.prepareExecutionRequest(w, r, targetType, targetID, "validation")
 	if !ok {
 		return
 	}
 	req.Validate = true
 
-	if _, authErr := s.AuthorizeExecutionRequest(r.Context(), UserFromContext(r.Context()), req); authErr != nil {
-
+	if resolvedName, authErr := s.AuthorizeExecutionRequest(r.Context(), UserFromContext(r.Context()), req); authErr != nil {
+		if resolvedName != "" {
+			artName = resolvedName
+		}
 		if errors.Is(authErr, ErrPipelineForbidden) {
-			s.writeForbiddenAudit(w, r, authUser, "", "", authErr.Error(), start)
+			s.writeForbiddenAudit(w, r, authUser, artType, artName, authErr.Error(), start)
 			return
 		}
+		if errors.Is(authErr, ErrArtifactNotFound) {
+			s.recordExecutionAudit(r, "pipeline.validate", artType, artName, "", authUser, http.StatusNotFound, "ERROR", start, authErr.Error())
+			writeJSONError(w, http.StatusNotFound, authErr.Error())
+			return
+		}
+		s.recordExecutionAudit(r, "pipeline.validate", artType, artName, "", authUser, http.StatusInternalServerError, "ERROR", start, authErr.Error())
+		writeJSONError(w, http.StatusInternalServerError, authErr.Error())
+		return
 	}
 
 	resp, valErr := s.ExecutePipeline(r.Context(), req, nil)
 	if valErr != nil {
 		if errors.Is(valErr, ErrPipelineForbidden) {
-			s.writeForbiddenAudit(w, r, authUser, "", "", valErr.Error(), start)
+			s.writeForbiddenAudit(w, r, authUser, artType, artName, valErr.Error(), start)
 			return
 		}
-		s.recordExecutionAudit(r, "pipeline.validate", "", "", "", authUser, http.StatusUnprocessableEntity, "INVALID", start, valErr.Error())
+		s.recordExecutionAudit(r, "pipeline.validate", artType, artName, "", authUser, http.StatusUnprocessableEntity, "INVALID", start, valErr.Error())
 		writeJSONError(w, http.StatusUnprocessableEntity, valErr.Error())
 		return
 	}
 
-	s.recordExecutionAudit(r, "pipeline.validate", "", "", resp.RunID, authUser, http.StatusOK, "VALID", start, "")
+	s.recordExecutionAudit(r, "pipeline.validate", artType, artName, resp.RunID, authUser, http.StatusOK, "VALID", start, "")
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1095,6 +1123,14 @@ func (s *APIServer) executeStreamWithTarget(w http.ResponseWriter, r *http.Reque
 			s.writeForbiddenAudit(w, r, authUser, artType, artName, authErr.Error(), start)
 			return
 		}
+		if errors.Is(authErr, ErrArtifactNotFound) {
+			s.recordExecutionAudit(r, "pipeline.stream", artType, artName, "", authUser, http.StatusNotFound, "ERROR", start, authErr.Error())
+			writeJSONError(w, http.StatusNotFound, authErr.Error())
+			return
+		}
+		s.recordExecutionAudit(r, "pipeline.stream", artType, artName, "", authUser, http.StatusInternalServerError, "ERROR", start, authErr.Error())
+		writeJSONError(w, http.StatusInternalServerError, authErr.Error())
+		return
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1355,8 +1391,13 @@ func (s *APIServer) handleUserByName(w http.ResponseWriter, r *http.Request) {
 		actorName = actor.Username
 	}
 
-	username := strings.TrimPrefix(r.URL.Path, "/api/v1/users/")
-	username = strings.TrimSuffix(username, "/")
+	rawUsername := strings.TrimPrefix(r.URL.Path, "/api/v1/users/")
+	rawUsername = strings.TrimSuffix(rawUsername, "/")
+	username := rawUsername
+	if unescaped, err := url.PathUnescape(rawUsername); err == nil {
+		username = unescaped
+	}
+	username = strings.TrimSpace(username)
 	if username == "" {
 		writeJSONError(w, http.StatusBadRequest, "Username is required")
 		return

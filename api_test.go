@@ -25,8 +25,11 @@ import (
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
+const testWindowsProxySecret = "test-windows-proxy-secret-value"
+
 func setupTestServer(t *testing.T) (*APIServer, *httptest.Server, *sql.DB) {
 	t.Helper()
+	t.Setenv("FLOW_WINDOWS_PROXY_SECRET", testWindowsProxySecret)
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test_flow_api.db")
 	dsn := "sqlite://" + filepath.ToSlash(dbPath)
@@ -439,7 +442,7 @@ func TestRoleBasedPermissions(t *testing.T) {
 		t.Fatalf("unexpected node output in ExecutionResponse: %+v", execResp.Results)
 	}
 
-	// 5. read_user verifies telemetry events (including node_output) and API audit trail
+	// 5. read_user verifies telemetry events (including node_output), while global API audit trail requires PermAll
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/logs/events?run_id="+execResp.RunID, nil)
 	req.SetBasicAuth("read_user", "read_pass")
 	resp, err = client.Do(req)
@@ -455,16 +458,29 @@ func TestRoleBasedPermissions(t *testing.T) {
 		t.Fatalf("expected pipeline_events to contain node_output 'hello from HelloNode', got: %s", string(eventsBody))
 	}
 
+	// Non-admin read_user cannot inspect global /api/v1/logs/api-events
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/logs/api-events", nil)
 	req.SetBasicAuth("read_user", "read_pass")
 	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatalf("GET /api/v1/logs/api-events failed: %v", err)
 	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin GET /api/v1/logs/api-events, got %d", resp.StatusCode)
+	}
+
+	// Admin user (PermAll) can inspect global /api/v1/logs/api-events
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/logs/api-events", nil)
+	req.SetBasicAuth("admin_user", "admin_pass")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/logs/api-events as admin failed: %v", err)
+	}
 	auditBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 for GET /api/v1/logs/api-events, got %d", resp.StatusCode)
+		t.Fatalf("expected 200 for admin GET /api/v1/logs/api-events, got %d", resp.StatusCode)
 	}
 	if !strings.Contains(string(auditBody), "pipeline.execute") || !strings.Contains(string(auditBody), "auth.forbidden") {
 		t.Fatalf("expected audit events to contain pipeline.execute and auth.forbidden, got: %s", string(auditBody))
@@ -569,8 +585,8 @@ func TestSwaggerAndBootstrap(t *testing.T) {
 		if parsed["openapi"] != "3.0.3" {
 			t.Fatalf("expected openapi 3.0.3, got %v", parsed["openapi"])
 		}
-		if info, ok := parsed["info"].(map[string]any); !ok || info["version"] != "1.4.2" {
-			t.Fatalf("expected OpenAPI info.version 1.4.2, got %v", parsed["info"])
+		if info, ok := parsed["info"].(map[string]any); !ok || info["version"] != currentProductMetadata.Version {
+			t.Fatalf("expected OpenAPI info.version %s, got %v", currentProductMetadata.Version, parsed["info"])
 		}
 		paths, ok := parsed["paths"].(map[string]any)
 		if !ok || paths["/api/v1/execute"] == nil || paths["/api/v1/users"] == nil || paths["/api/v1/upload/{type}"] == nil {
@@ -924,9 +940,6 @@ func TestDatabaseSink_PerNodeSessionIdentityAndCrossDB(t *testing.T) {
 		t.Errorf("event 7 (tx_group) expected log_db identity for non-sql/sql_bulk node, got %+v", recorded[6])
 	}
 }
-
-
-
 
 func doAuthJSON(t *testing.T, client *http.Client, method, url, username, password string, body any, headers map[string]string) (int, []byte) {
 	t.Helper()
@@ -1292,7 +1305,11 @@ func TestAuthAndWindowsIdentityComprehensive(t *testing.T) {
 	groupsFile := filepath.Join(t.TempDir(), "ad-groups.txt")
 	_ = os.WriteFile(groupsFile, []byte("RSYSLAB\\AD_Sidecar_Admins\nRSYSLAB\\Data_Engineers\n"), 0600)
 	t.Setenv("FLOW_WINDOWS_GROUPS_FILE", groupsFile)
-	resolvedU, resolvedG := resolveWindowsUserAndGroups(WindowsAutoHostUserMarker, []string{"CORP\\Group1", "CORP\\group1", ""})
+	// When allowAutoHost=false, container/auto markers must NOT resolve to host OS env user
+	if deniedU, _ := resolveWindowsUserAndGroups(WindowsAutoHostUserMarker, nil, false); deniedU != "" {
+		t.Fatalf("expected empty user when allowAutoHost=false for %s, got %q", WindowsAutoHostUserMarker, deniedU)
+	}
+	resolvedU, resolvedG := resolveWindowsUserAndGroups(WindowsAutoHostUserMarker, []string{"CORP\\Group1", "CORP\\group1", ""}, true)
 	if resolvedU != `CORP\env_win_user` || len(resolvedG) < 5 {
 		t.Fatalf("unexpected resolved user/groups: %q, %v", resolvedU, resolvedG)
 	}
@@ -1301,7 +1318,7 @@ func TestAuthAndWindowsIdentityComprehensive(t *testing.T) {
 	t.Setenv("FLOW_WINDOWS_GROUPS_FILE", "")
 	t.Setenv("HOST_USERNAME", "host_bob")
 	t.Setenv("HOST_USERDOMAIN", "CORPDOM")
-	resolvedU2, _ := resolveWindowsUserAndGroups("root", nil)
+	resolvedU2, _ := resolveWindowsUserAndGroups("root", nil, true)
 	if resolvedU2 != `CORPDOM\host_bob` {
 		t.Fatalf("expected CORPDOM\\host_bob, got %q", resolvedU2)
 	}
@@ -1310,12 +1327,12 @@ func TestAuthAndWindowsIdentityComprehensive(t *testing.T) {
 
 	// Also test current OS user resolution
 	if curr, err := user.Current(); err == nil && curr != nil {
-		_, _ = resolveWindowsUserAndGroups(curr.Username, nil)
+		_, _ = resolveWindowsUserAndGroups(curr.Username, nil, true)
 	}
 	_ = lookupGroupSidQualified("S-1-1-0") // Everyone SID on Windows
 	_ = lookupGroupSidQualified("invalid-sid")
 
-	// 4. Register Windows user & AD group in TableAPIUsers and authenticate via headers & BasicAuth
+	// 4. Register Windows user & AD group in TableAPIUsers and authenticate via trusted headers
 	_, err := apiSrv.UpsertAPIUser(ctx, `CORP\ETL_Admins`, "WINDOWS", "all", "AD Group", true)
 	if err != nil {
 		t.Fatalf("UpsertAPIUser AD group failed: %v", err)
@@ -1345,36 +1362,38 @@ func TestAuthAndWindowsIdentityComprehensive(t *testing.T) {
 		t.Fatalf("expected error for unregistered Windows user")
 	}
 
-	// Local user with password via AuthenticateWindowsIdentityWithPassword
-	if _, err := apiSrv.AuthenticateWindowsIdentityWithPassword(ctx, "local_win_pass", "wrong_pass", nil); err == nil {
+	// Local user with password via AuthenticateUser (case-insensitive username check)
+	if _, err := apiSrv.AuthenticateUser(ctx, "LOCAL_WIN_PASS", "wrong_pass"); err == nil {
 		t.Fatalf("expected error for wrong password on local_win_pass")
 	}
-	if u, err := apiSrv.AuthenticateWindowsIdentityWithPassword(ctx, "local_win_pass", "local_pass_123", nil); err != nil || u == nil {
-		t.Fatalf("expected success for local_win_pass, got %v", err)
+	if u, err := apiSrv.AuthenticateUser(ctx, "LOCAL_WIN_PASS", "local_pass_123"); err != nil || u == nil {
+		t.Fatalf("expected case-insensitive success for LOCAL_WIN_PASS, got %v", err)
 	}
 
-	// HTTP request with X-Flow-Windows-User and X-Flow-Windows-Groups headers
+	// HTTP request with X-Flow-Windows-User, X-Flow-Windows-Groups, and valid X-Flow-Proxy-Secret
 	code, healthBytes := doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/health", "", "", nil, map[string]string{
-		HeaderWindowsUser:   `CORP\jane`,
-		HeaderWindowsGroups: `CORP\ETL_Admins`,
+		HeaderWindowsUser:        `CORP\jane`,
+		HeaderWindowsGroups:      `CORP\ETL_Admins`,
+		HeaderWindowsProxySecret: testWindowsProxySecret,
 	})
 	if code != http.StatusOK || !strings.Contains(string(healthBytes), `CORP\\jane`) {
 		t.Fatalf("expected health check to report CORP\\jane, got (%d): %s", code, string(healthBytes))
 	}
 
-	// HTTP request with BasicAuth using WindowsIntegratedAuthMarker
+	// HTTP request with BasicAuth using WindowsIntegratedAuthMarker + valid proxy secret
 	code, _ = doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/users", `CORP\jane`, WindowsIntegratedAuthMarker, nil, map[string]string{
-		HeaderWindowsGroups: `CORP\ETL_Admins`,
+		HeaderWindowsGroups:      `CORP\ETL_Admins`,
+		HeaderWindowsProxySecret: testWindowsProxySecret,
 	})
 	if code != http.StatusOK {
 		t.Fatalf("expected 200 for /api/v1/users with WindowsIntegratedAuthMarker, got %d", code)
 	}
 
-	// HTTP request with DOMAIN\user and regular password fallback in AuthenticateRequest
+	// HTTP request with DOMAIN\user and arbitrary BasicAuth password must NOT bypass authentication
 	_, _ = apiSrv.UpsertAPIUser(ctx, `CORP\direct_domain_user`, "WINDOWS", "read-only", "Direct domain user", true)
 	code, _ = doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/runs", `CORP\direct_domain_user`, "any_domain_pass", nil, nil)
-	if code != http.StatusOK {
-		t.Fatalf("expected 200 for direct_domain_user fallback, got %d", code)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when DOMAIN\\user sends arbitrary BasicAuth password, got %d", code)
 	}
 }
 
@@ -1483,15 +1502,23 @@ func TestStoreHandlersAndUsersCRUD(t *testing.T) {
 		t.Fatalf("expected 404 deleting already deleted ID, got %d", code)
 	}
 
-	// Create another to delete by name
-	_, _ = doAuthJSON(t, client, http.MethodPost, ts.URL+"/api/v1/artifacts/options", "write_user", "write_pass", map[string]any{
+	// Create another to delete by name; upload_user (PermUpload) cannot delete options, write_user (PermWrite) can
+	code, _ = doAuthJSON(t, client, http.MethodPost, ts.URL+"/api/v1/artifacts/options", "write_user", "write_pass", map[string]any{
 		"name":    "temp_opt",
 		"content": "<cli_options/>",
 	}, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 creating temp_opt, got %d", code)
+	}
+	code, _ = doAuthJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/artifacts/options/temp_opt", "upload_user", "upload_pass", nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 when upload_user attempts DELETE on options, got %d", code)
+	}
 	code, _ = doAuthJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/artifacts/options/temp_opt", "write_user", "write_pass", nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("delete by name failed: %d", code)
 	}
+
 	code, _ = doAuthJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/artifacts/options/temp_opt", "write_user", "write_pass", nil, nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("expected 404 deleting non-existent name, got %d", code)
@@ -1567,10 +1594,14 @@ func TestStoreHandlersAndUsersCRUD(t *testing.T) {
 		t.Fatalf("GET /api/v1/runs failed (%d): %s", code, string(runsBytes))
 	}
 
-	// Query audit events with filters
+	// Query audit events with filters (requires PermAll)
 	code, _ = doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/audit?event_type=user.upsert&auth_user=admin_user&status=SUCCESS&limit=5", "read_user", "read_pass", nil, nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin GET /api/v1/audit, got %d", code)
+	}
+	code, _ = doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/audit?event_type=user.upsert&auth_user=admin_user&status=SUCCESS&limit=5", "admin_user", "admin_pass", nil, nil)
 	if code != http.StatusOK {
-		t.Fatalf("GET /api/v1/audit with filters failed: %d", code)
+		t.Fatalf("GET /api/v1/audit with filters as admin failed: %d", code)
 	}
 }
 
@@ -2210,7 +2241,7 @@ func TestGranularACLGroupsAndPipelineCRUD(t *testing.T) {
 	var hrRec ArtifactRecord
 	_ = json.Unmarshal(hrPipeResp, &hrRec)
 
-	//Also test explicit pipeline addition to finance_pipelines for a non-fin_* name
+	// Also test explicit pipeline addition to finance_pipelines for a non-fin_* name
 	code, _ = doReq(http.MethodPost, "/api/v1/artifacts/pipeline", "admin_user", "admin_pass",
 		`{"name":"shared_ledger_sync","content":`+mustJSONString(samplePipelineXML)+`}`)
 	if code != http.StatusCreated {
@@ -2502,7 +2533,7 @@ func TestGranularACLExecutionPrecedenceWindowsAndStrictMode(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(string(eventsBody), "HelloNode") {
 		t.Fatalf("expected fin_runner /api/v1/events to return fin_exec_pipe node events, got %d: %s", code, string(eventsBody))
 	}
-	// Audit trail stays restricted to global read/admin roles
+	// Audit trail stays restricted to global admin role
 	if c, _ := doReq(http.MethodGet, "/api/v1/audit", "fin_runner", "run_pass", "", nil); c != http.StatusForbidden {
 		t.Fatalf("expected 403 on /api/v1/audit for scoped user, got %d", c)
 	}
@@ -2526,13 +2557,14 @@ func TestGranularACLExecutionPrecedenceWindowsAndStrictMode(t *testing.T) {
 		t.Fatalf("expected admin_user (PermAll) to remain allowed, got %d", c)
 	}
 
-	// 5. Windows / Active Directory group integration via ACL rule with NO row in flow_api_users
+	// 5. Windows / Active Directory group integration via ACL rule with NO row in flow_api_users (requires trusted proxy secret)
 	doReq(http.MethodPost, "/api/v1/acls", "admin_user", "admin_pass",
 		`{"principal_type":"group","principal_name":"CORP\\AD_Finance_Runners","target_type":"pipeline_group","target_name":"finance_pipelines","permissions":"read,execute","effect":"allow"}`, nil)
 
 	adHeaders := map[string]string{
-		HeaderWindowsUser:   `CORP\alice_ad`,
-		HeaderWindowsGroups: `CORP\Domain Users, CORP\AD_Finance_Runners`,
+		HeaderWindowsUser:        `CORP\alice_ad`,
+		HeaderWindowsGroups:      `CORP\Domain Users, CORP\AD_Finance_Runners`,
+		HeaderWindowsProxySecret: testWindowsProxySecret,
 	}
 	if c, b := doReq(http.MethodGet, "/api/v1/health", "", "", "", adHeaders); c != http.StatusOK || !strings.Contains(string(b), `"permission":"scoped"`) {
 		t.Fatalf("expected Windows AD user matched via ACL group to authenticate as scoped on /health, got %d: %s", c, string(b))
@@ -2581,6 +2613,73 @@ func TestGranularACLExecutionPrecedenceWindowsAndStrictMode(t *testing.T) {
 	}
 	if c, _ := doReq(http.MethodPost, "/api/v1/execute", "exec_user", "exec_pass", `{"file":"hr_secret_pipe"}`, nil); c != http.StatusForbidden {
 		t.Fatalf("expected explicit deny to still block exec_user when DisableStrictACL=true, got %d", c)
+	}
+}
+
+func TestRemediatedADAndSecurityFixes(t *testing.T) {
+	apiSrv, ts, _ := setupTestServer(t)
+	client := ts.Client()
+	ctx := context.Background()
+
+	// 1. Spoofed Windows headers without X-Flow-Proxy-Secret must fail with 401
+	code, _ := doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/users", "", "", nil, map[string]string{
+		HeaderWindowsUser:   `CORP\jane`,
+		HeaderWindowsGroups: `CORP\ETL_Admins`,
+	})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for Windows headers missing X-Flow-Proxy-Secret, got %d", code)
+	}
+	code, _ = doAuthJSON(t, client, http.MethodGet, ts.URL+"/api/v1/users", "", "", nil, map[string]string{
+		HeaderWindowsUser:        `CORP\jane`,
+		HeaderWindowsGroups:      `CORP\ETL_Admins`,
+		HeaderWindowsProxySecret: "wrong-proxy-secret",
+	})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for Windows headers with invalid X-Flow-Proxy-Secret, got %d", code)
+	}
+
+	// 2. Local APIGroup name collision must NOT grant global AD group permissions from TableAPIUsers
+	_, _ = apiSrv.UpsertAPIUser(ctx, `CORP\Global_AD_Admins`, "WINDOWS", PermAll, "AD Admin Group", true)
+	_, _ = apiSrv.UpsertAPIGroup(ctx, "Global_AD_Admins", "Local DB group with same short name", []string{`CORP\regular_ad_user`})
+	regUser, err := apiSrv.AuthenticateWindowsIdentity(ctx, `CORP\regular_ad_user`, []string{`CORP\Domain Users`})
+	if err != nil {
+		t.Fatalf("expected local APIGroup member to authenticate as scoped, got error: %v", err)
+	}
+	if regUser.Permission != PermScoped || regUser.HasPermission(PermAll) {
+		t.Fatalf("expected local APIGroup 'Global_AD_Admins' NOT to inherit PermAll from 'CORP\\Global_AD_Admins', got permission=%q", regUser.Permission)
+	}
+
+	// 3. Disabled AD group row in TableAPIUsers must block login for members of that group
+	_, _ = apiSrv.UpsertAPIUser(ctx, `CORP\Revoked_AD_Group`, "WINDOWS", PermAll, "Disabled AD Group", false)
+	if _, err := apiSrv.AuthenticateWindowsIdentity(ctx, `CORP\revoked_member`, []string{`CORP\Revoked_AD_Group`}); err == nil {
+		t.Fatalf("expected disabled AD group in TableAPIUsers to deny authentication")
+	}
+
+	// 4. UPN (alice@corp.example.com) normalization across local groups, ACLs, and CleanupUserReferences
+	_, _ = apiSrv.UpsertAPIGroup(ctx, "upn_team", "UPN test team", []string{"alice"})
+	_, _ = apiSrv.UpsertPipelineACL(ctx, PipelineACL{
+		PrincipalType: PrincipalGroup,
+		PrincipalName: "upn_team",
+		TargetType:    TargetWildcard,
+		TargetName:    TargetWildcard,
+		Permissions:   ActionRead,
+		Effect:        EffectAllow,
+	})
+	upnUser, err := apiSrv.AuthenticateWindowsIdentity(ctx, "alice@corp.example.com", nil)
+	if err != nil || upnUser == nil || upnUser.Permission != PermScoped {
+		t.Fatalf("expected UPN alice@corp.example.com to authenticate via short-name group membership, got user=%+v err=%v", upnUser, err)
+	}
+	// CleanupUserReferences with UPN removes short-name group membership
+	apiSrv.CleanupUserReferences(ctx, "alice@corp.example.com")
+	if grps, _ := apiSrv.ListGroupsForUser(ctx, "alice"); len(grps) != 0 {
+		t.Fatalf("expected CleanupUserReferences(alice@corp.example.com) to remove 'alice' group memberships, got %v", grps)
+	}
+
+	// 5. URL-escaped DOMAIN\user deletion via DELETE /api/v1/users/CORP%5Cencoded_user
+	_, _ = apiSrv.UpsertAPIUser(ctx, `CORP\encoded_user`, "WINDOWS", PermScoped, "Encoded AD user", true)
+	code, _ = doAuthJSON(t, client, http.MethodDelete, ts.URL+"/api/v1/users/CORP%5Cencoded_user", "admin_user", "admin_pass", nil, nil)
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 deleting URL-encoded DOMAIN\\user, got %d", code)
 	}
 }
 
