@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/user"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -348,6 +349,162 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+type autoHostDNSCacheEntry struct {
+	ips       []net.IP
+	names     []string
+	expiresAt time.Time
+}
+
+var (
+	autoHostDNSCacheMu  sync.RWMutex
+	autoHostDNSCache    = make(map[string]autoHostDNSCacheEntry)
+	autoHostDNSCacheTTL = 60 * time.Second
+
+	autoHostLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		ips := make([]net.IP, 0, len(addrs))
+		for _, a := range addrs {
+			if a.IP != nil {
+				ips = append(ips, a.IP)
+			}
+		}
+		return ips, nil
+	}
+
+	autoHostLookupAddr = func(ctx context.Context, ip string) ([]string, error) {
+		return net.DefaultResolver.LookupAddr(ctx, ip)
+	}
+)
+
+func resolveAutoHostFQDNIPs(fqdn string) []net.IP {
+	key := "fwd:" + strings.ToLower(fqdn)
+	now := time.Now()
+
+	autoHostDNSCacheMu.RLock()
+	if entry, ok := autoHostDNSCache[key]; ok && now.Before(entry.expiresAt) {
+		autoHostDNSCacheMu.RUnlock()
+		return entry.ips
+	}
+	autoHostDNSCacheMu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, err := autoHostLookupIP(ctx, fqdn)
+	if err != nil {
+		return nil
+	}
+
+	autoHostDNSCacheMu.Lock()
+	autoHostDNSCache[key] = autoHostDNSCacheEntry{ips: ips, expiresAt: now.Add(autoHostDNSCacheTTL)}
+	autoHostDNSCacheMu.Unlock()
+	return ips
+}
+
+func resolveAutoHostPTRNames(ip string) []string {
+	key := "ptr:" + ip
+	now := time.Now()
+
+	autoHostDNSCacheMu.RLock()
+	if entry, ok := autoHostDNSCache[key]; ok && now.Before(entry.expiresAt) {
+		autoHostDNSCacheMu.RUnlock()
+		return entry.names
+	}
+	autoHostDNSCacheMu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	names, err := autoHostLookupAddr(ctx, ip)
+	if err != nil {
+		return nil
+	}
+
+	autoHostDNSCacheMu.Lock()
+	autoHostDNSCache[key] = autoHostDNSCacheEntry{names: names, expiresAt: now.Add(autoHostDNSCacheTTL)}
+	autoHostDNSCacheMu.Unlock()
+	return names
+}
+
+// isAllowedAutoHostRequest returns true when __AUTO_HOST__ resolution is permitted for r.
+// Loopback callers are always allowed; remote callers (already verified by isTrustedWindowsHeaderRequest)
+// are allowed when their IP matches an entry in FLOW_AUTO_HOST_ALLOWED_HOSTS or FLOW_AUTO_HOST_ALLOWED_IPS:
+//   - exact IP (e.g. 10.20.30.40)
+//   - CIDR subnet (e.g. 172.16.0.0/12)
+//   - FQDN with 60s DNS re-resolution for rotating IPs (e.g. flowui.k8s.example.com)
+//   - wildcard FQDN suffix via PTR lookup (e.g. *.k8s.example.com)
+//   - "*" to allow any caller authenticated with FLOW_WINDOWS_PROXY_SECRET
+func isAllowedAutoHostRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if isLoopbackRemoteAddr(r.RemoteAddr) {
+		return true
+	}
+	allowedParts := []string{
+		strings.TrimSpace(os.Getenv("FLOW_AUTO_HOST_ALLOWED_HOSTS")),
+		strings.TrimSpace(os.Getenv("FLOW_AUTO_HOST_ALLOWED_IPS")),
+	}
+	allowedRaw := strings.Trim(strings.Join(allowedParts, ","), ",")
+	if allowedRaw == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteIP := net.ParseIP(host)
+	for _, entry := range strings.FieldsFunc(allowedRaw, func(c rune) bool { return c == ',' || c == ';' }) {
+		token := strings.TrimSpace(entry)
+		if token == "" {
+			continue
+		}
+		if token == "*" {
+			return true
+		}
+		if strings.Contains(token, "/") {
+			if _, cidr, parseErr := net.ParseCIDR(token); parseErr == nil && remoteIP != nil && cidr.Contains(remoteIP) {
+				return true
+			}
+			continue
+		}
+		if allowedIP := net.ParseIP(token); allowedIP != nil {
+			if remoteIP != nil && allowedIP.Equal(remoteIP) {
+				return true
+			}
+			continue
+		}
+		if strings.EqualFold(token, host) {
+			return true
+		}
+		if remoteIP == nil {
+			continue
+		}
+		// Wildcard FQDN suffix (e.g. "*.k8s.example.com" or ".k8s.example.com") via reverse DNS (PTR)
+		if strings.HasPrefix(token, "*.") || strings.HasPrefix(token, ".") {
+			suffix := strings.ToLower(strings.TrimPrefix(token, "*"))
+			if !strings.HasPrefix(suffix, ".") {
+				suffix = "." + suffix
+			}
+			for _, ptrName := range resolveAutoHostPTRNames(remoteIP.String()) {
+				normPtr := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ptrName), "."))
+				if strings.HasSuffix(normPtr, suffix) {
+					return true
+				}
+			}
+			continue
+		}
+		// Exact FQDN (e.g. "flowui.k8s.example.com") via cached forward DNS lookup (supports rotating IPs)
+		for _, resolvedIP := range resolveAutoHostFQDNIPs(token) {
+			if resolvedIP.Equal(remoteIP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isTrustedWindowsHeaderRequest verifies that forwarded X-Flow-Windows-* headers originate
 // either from a local loopback client or from an upstream authenticating reverse proxy
 // presenting a valid shared secret configured via FLOW_WINDOWS_PROXY_SECRET.
@@ -651,7 +808,7 @@ func (s *APIServer) AuthenticateRequest(r *http.Request) (*APIUser, string, bool
 			return nil, winUser, true, fmt.Errorf("untrusted Windows Integrated Auth header: request did not originate from loopback or an authenticated proxy")
 		}
 		groups := parseWindowsGroupsHeader(r.Header.Get(HeaderWindowsGroups))
-		allowAutoHost := isLoopbackRemoteAddr(r.RemoteAddr)
+		allowAutoHost := isAllowedAutoHostRequest(r)
 		user, err := s.authenticateWindowsIdentityInternal(r.Context(), winUser, groups, allowAutoHost)
 		if user != nil {
 			winUser = user.Username
