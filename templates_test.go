@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -257,5 +259,82 @@ func TestWindowsIdentityPreservesTemplatePermissions(t *testing.T) {
 	}
 	if !u2.CanViewAllTemplates() || !u2.CanManageAllTemplates() || !u2.CanWriteOwnTemplates() {
 		t.Fatalf("FUSER2 expected template-admin via AD group, got perm=%q", u2.Permission)
+	}
+}
+
+func TestAutoHostAllowedIPs(t *testing.T) {
+	reqFrom := func(addr string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		r.RemoteAddr = addr
+		return r
+	}
+
+	// Default (unset): only loopback allowed
+	t.Setenv("FLOW_AUTO_HOST_ALLOWED_IPS", "")
+	if !isAllowedAutoHostRequest(reqFrom("127.0.0.1:54321")) {
+		t.Fatalf("expected loopback IPv4 to be allowed")
+	}
+	if !isAllowedAutoHostRequest(reqFrom("[::1]:54321")) {
+		t.Fatalf("expected loopback IPv6 to be allowed")
+	}
+	if isAllowedAutoHostRequest(reqFrom("172.18.0.2:54321")) {
+		t.Fatalf("expected non-loopback IP to be denied when FLOW_AUTO_HOST_ALLOWED_IPS is empty")
+	}
+
+	// CIDR and exact IP list
+	t.Setenv("FLOW_AUTO_HOST_ALLOWED_IPS", "172.16.0.0/12, 10.20.30.40")
+	if !isAllowedAutoHostRequest(reqFrom("172.18.0.5:12345")) {
+		t.Fatalf("expected Docker bridge IP in 172.16.0.0/12 to be allowed")
+	}
+	if !isAllowedAutoHostRequest(reqFrom("10.20.30.40:12345")) {
+		t.Fatalf("expected exact IP 10.20.30.40 to be allowed")
+	}
+	if isAllowedAutoHostRequest(reqFrom("192.168.1.99:12345")) {
+		t.Fatalf("expected unlisted IP 192.168.1.99 to be denied")
+	}
+
+	// Wildcard
+	t.Setenv("FLOW_AUTO_HOST_ALLOWED_IPS", "*")
+	if !isAllowedAutoHostRequest(reqFrom("192.168.1.99:12345")) {
+		t.Fatalf("expected wildcard '*' to allow any trusted proxy IP")
+	}
+
+	// FQDN forward DNS (rotating K8s IP) & wildcard FQDN suffix via PTR
+	origLookupIP := autoHostLookupIP
+	origLookupAddr := autoHostLookupAddr
+	t.Cleanup(func() {
+		autoHostLookupIP = origLookupIP
+		autoHostLookupAddr = origLookupAddr
+		autoHostDNSCacheMu.Lock()
+		autoHostDNSCache = make(map[string]autoHostDNSCacheEntry)
+		autoHostDNSCacheMu.Unlock()
+	})
+	autoHostDNSCacheMu.Lock()
+	autoHostDNSCache = make(map[string]autoHostDNSCacheEntry)
+	autoHostDNSCacheMu.Unlock()
+
+	autoHostLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
+		if host == "flowui.k8s.example.com" {
+			return []net.IP{net.ParseIP("10.88.1.42")}, nil
+		}
+		return nil, fmt.Errorf("nxdomain")
+	}
+	autoHostLookupAddr = func(ctx context.Context, ip string) ([]string, error) {
+		if ip == "10.99.5.7" {
+			return []string{"node-03.k8s.example.com."}, nil
+		}
+		return nil, fmt.Errorf("no ptr")
+	}
+
+	t.Setenv("FLOW_AUTO_HOST_ALLOWED_IPS", "")
+	t.Setenv("FLOW_AUTO_HOST_ALLOWED_HOSTS", "flowui.k8s.example.com, *.k8s.example.com")
+	if !isAllowedAutoHostRequest(reqFrom("10.88.1.42:44321")) {
+		t.Fatalf("expected FQDN-resolved K8s IP 10.88.1.42 to be allowed")
+	}
+	if !isAllowedAutoHostRequest(reqFrom("10.99.5.7:44321")) {
+		t.Fatalf("expected PTR-matched wildcard FQDN *.k8s.example.com IP 10.99.5.7 to be allowed")
+	}
+	if isAllowedAutoHostRequest(reqFrom("10.99.5.99:44321")) {
+		t.Fatalf("expected unmatched IP 10.99.5.99 to be denied")
 	}
 }
