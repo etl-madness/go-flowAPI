@@ -229,7 +229,17 @@ CREATE NONCLUSTERED INDEX IX_flow_pipeline_acl_principal
     ON dbo.flow_pipeline_acl (principal_type, principal_name);
 GO
 
--- 13. Reusable Pipeline / Options / Config Templates Table
+-- 13. Distributed Pipeline Execution Locks Table
+IF OBJECT_ID('dbo.flow_locks', 'U') IS NULL
+CREATE TABLE dbo.flow_locks (
+    lock_key    NVARCHAR(255) NOT NULL PRIMARY KEY,
+    owner_id    NVARCHAR(128) NOT NULL,
+    acquired_at DATETIME2     NOT NULL DEFAULT SYSUTCDATETIME(),
+    expires_at  DATETIME2     NOT NULL
+);
+GO
+
+-- 14. Reusable Pipeline / Options / Config Templates Table
 IF OBJECT_ID('dbo.flow_template_content', 'U') IS NULL
 CREATE TABLE dbo.flow_template_content (
     ID          INT IDENTITY(1,1) PRIMARY KEY,

@@ -151,6 +151,13 @@ CREATE TABLE IF NOT EXISTS dbo.flow_pipeline_acl (
 CREATE INDEX IF NOT EXISTS ix_flow_pipeline_acl_target ON dbo.flow_pipeline_acl (target_type, target_name);
 CREATE INDEX IF NOT EXISTS ix_flow_pipeline_acl_principal ON dbo.flow_pipeline_acl (principal_type, principal_name);
 
+CREATE TABLE IF NOT EXISTS dbo.flow_locks (
+    lock_key    VARCHAR(255) PRIMARY KEY,
+    owner_id    VARCHAR(128) NOT NULL,
+    acquired_at TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at  TIMESTAMPTZ  NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dbo.flow_template_content (
     ID          SERIAL       PRIMARY KEY,
     Type        VARCHAR(32)  NOT NULL,

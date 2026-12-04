@@ -29,8 +29,9 @@ func TestTablesConfigOverrideAndCustomSQLiteEndToEnd(t *testing.T) {
   "api_groups": "custom_groups",
   "api_user_groups": "custom_user_groups",
   "pipeline_groups": "custom_pipeline_groups",
-  "pipeline_group_members": "custom_pipeline_group_members",
-  "pipeline_acl": "custom_acl"
+	"pipeline_group_members": "custom_pipeline_group_members",
+  "pipeline_acl": "custom_acl",
+  "locks": "custom_locks"
 }`
 	if err := os.WriteFile(cfgPath, []byte(raw), 0644); err != nil {
 		t.Fatal(err)
@@ -45,6 +46,9 @@ func TestTablesConfigOverrideAndCustomSQLiteEndToEnd(t *testing.T) {
 	}
 	if TablePipelineContent != "custom_etl.custom_pipelines" {
 		t.Fatalf("TablePipelineContent = %q, want custom_etl.custom_pipelines", TablePipelineContent)
+	}
+	if TableLocks != "custom_etl.custom_locks" {
+		t.Fatalf("TableLocks = %q, want custom_etl.custom_locks", TableLocks)
 	}
 	if resolveTableName("sqlite", TablePipelineContent) != "custom_pipelines" {
 		t.Fatalf("resolveTableName(sqlite) = %q, want custom_pipelines", resolveTableName("sqlite", TablePipelineContent))

@@ -1,0 +1,1954 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+
+    <!-- ROOT ELEMENT -->
+    <xs:element name="pipeline">
+        <xs:annotation>
+            <xs:documentation>Root element for an ETL data pipeline orchestration definition.
+                Encapsulates global variables, database handles, preflight validations, and
+                execution flow nodes.</xs:documentation>
+        </xs:annotation>
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="variables" type="VariablesType" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>Container for initial pipeline environment variable
+                            declarations.</xs:documentation>
+                    </xs:annotation>
+                </xs:element>
+                <xs:element name="databases" type="DatabasesType" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>Container for database connection configurations,
+                            connection pooling, and workload profile setup.</xs:documentation>
+                    </xs:annotation>
+                </xs:element>
+                <xs:element name="preflight" type="PipelineNodesType" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>Preflight execution block containing validation and
+                            initialization tasks run prior to the main flow.</xs:documentation>
+                    </xs:annotation>
+                </xs:element>
+                <xs:element name="flow" type="PipelineNodesType" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>Main execution block containing the primary sequential,
+                            conditional, parallel, or iterative pipeline steps.</xs:documentation>
+                    </xs:annotation>
+                </xs:element>
+            </xs:sequence>
+            <xs:attribute name="name" type="xs:string" use="optional">
+                <xs:annotation>
+                    <xs:documentation>Unique name or identifier for the pipeline definition.</xs:documentation>
+                </xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="id" type="xs:string" use="optional">
+                <xs:annotation>
+                    <xs:documentation>Alternative identifier attribute for the pipeline.</xs:documentation>
+                </xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="description" type="xs:string" use="optional">
+                <xs:annotation>
+                    <xs:documentation>Human-readable summary or metadata description of the
+                        pipeline.</xs:documentation>
+                </xs:annotation>
+            </xs:attribute>
+
+        </xs:complexType>
+    </xs:element>
+
+    <!-- VARIABLE DEFINITIONS -->
+    <xs:complexType name="VariablesType">
+        <xs:annotation>
+            <xs:documentation>Defines a collection of dynamic pipeline environment variables.</xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="variable" type="VariableType" minOccurs="0" maxOccurs="unbounded">
+                <xs:annotation>
+                    <xs:documentation>An individual variable declaration with type parsing.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the variables section.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <xs:complexType name="VariableType">
+        <xs:annotation>
+            <xs:documentation>Initializes a named pipeline variable with explicit type conversion.</xs:documentation>
+        </xs:annotation>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Optional unique identifier for the variable definition.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="name" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Variable identifier used for interpolation (e.g., {{VarName}}) or
+                    environment lookup.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="type" use="optional" default="string">
+            <xs:annotation>
+                <xs:documentation>Data type for parsing (defaults to string). Converts raw strings
+                    to int, bool, float, or datetime values.</xs:documentation>
+            </xs:annotation>
+            <xs:simpleType>
+                <xs:restriction base="xs:string">
+                    <xs:enumeration value="string" />
+                    <xs:enumeration value="int" />
+                    <xs:enumeration value="integer" />
+                    <xs:enumeration value="bool" />
+                    <xs:enumeration value="boolean" />
+                    <xs:enumeration value="float" />
+                    <xs:enumeration value="double" />
+                    <xs:enumeration value="float64" />
+                    <xs:enumeration value="datetime" />
+                    <xs:enumeration value="date" />
+                </xs:restriction>
+            </xs:simpleType>
+        </xs:attribute>
+        <xs:attribute name="value" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Initial scalar string value assigned to the variable.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the variable's usage or source.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- DATABASE DEFINITIONS -->
+    <xs:complexType name="DatabasesType">
+        <xs:annotation>
+            <xs:documentation>Container for relational and key-value database connection handles.</xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="database" type="DatabaseType" minOccurs="0" maxOccurs="unbounded">
+                <xs:annotation>
+                    <xs:documentation>Individual database target definition.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the database connection block.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <xs:complexType name="DatabaseType">
+        <xs:annotation>
+            <xs:documentation>Configures relational (e.g., SQL Server, PostgreSQL, MySQL, SQLite,
+                Oracle) or embedded Key-Value handles (e.g., bbolt, BadgerDB, Redis, etcd).</xs:documentation>
+        </xs:annotation>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Optional internal identifier for the database item.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="name" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Unique alias name referenced by pipeline execution nodes.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="driver" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Driver protocol (e.g., postgres, mysql, sqlite, sqlserver, oracle,
+                    bbolt, badger, redis, etcd).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="type" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for driver.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="connection_string" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>DSN, connection URI, or embedded DB file/directory path. Supports
+                    {{VarName}} interpolation.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="max_open_conns" type="xs:positiveInteger" use="optional">
+            <xs:annotation>
+                <xs:documentation>Maximum concurrent open connections in the pool (defaults to 25).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="max_idle_conns" type="xs:positiveInteger" use="optional">
+            <xs:annotation>
+                <xs:documentation>Maximum idle connections retained in the pool (defaults to 10).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="conn_max_lifetime_seconds" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Maximum duration a connection is recycled (e.g., 5m or 300).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="conn_max_idle_time_seconds" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Maximum duration a connection may remain idle before closing (e.g., 2m or 120).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="workload" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Workload profile metadata for driver tuning (e.g., oltp, bulk,
+                    analytics).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the database target.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- RECURSIVE NODE CONTAINER -->
+    <xs:complexType name="PipelineNodesType">
+        <xs:annotation>
+            <xs:documentation>Polymorphic sequence container holding executable pipeline AST steps.</xs:documentation>
+        </xs:annotation>
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element name="script" type="ScriptType">
+                <xs:annotation>
+                    <xs:documentation>Executes code in Go (Yaegi), Lua (Gopher-Lua), Shell (Bash,
+                        PowerShell, Cmd), or .NET Script (CSX).</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="sql" type="SqlType">
+                <xs:annotation>
+                    <xs:documentation>Executes SQL statements, DDL, DML, or queries on a registered
+                        database.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="sql_bulk" type="SqlBulkType">
+                <xs:annotation>
+                    <xs:documentation>Performs high-performance bulk streaming copy between query
+                        sources and database target tables.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="kv" type="KVType">
+                <xs:annotation>
+                    <xs:documentation>Executes single Key-Value store operations (GET, PUT, DELETE,
+                        SCAN) on embedded or server KV stores.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="kv_bulk" type="KVBulkType">
+                <xs:annotation>
+                    <xs:documentation>Streams bulk datasets directly between relational SQL source
+                        queries and Key-Value database buckets or key prefix namespaces.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="group" type="GroupType">
+                <xs:annotation>
+                    <xs:documentation>Groups child steps sequentially with optional conditional
+                        evaluation and transaction wrapping.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="parallel" type="ParallelType">
+                <xs:annotation>
+                    <xs:documentation>Executes child steps concurrently across worker threads with
+                        isolated scopes.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="if" type="IfType">
+                <xs:annotation>
+                    <xs:documentation>Conditional branching block evaluating pipeline variables or
+                        expressions.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="foreach" type="ForEachType">
+                <xs:annotation>
+                    <xs:documentation>Iterates over rows returned by a SQL query driver, binding
+                        columns as loop variables.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="loop" type="ForEachType">
+                <xs:annotation>
+                    <xs:documentation>Alias for foreach.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="while" type="WhileType">
+                <xs:annotation>
+                    <xs:documentation>Repeats execution of child steps while a variable condition
+                        evaluates to true.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="http_client" type="HttpClientType">
+                <xs:annotation>
+                    <xs:documentation>Dispatches HTTP requests and captures response bodies and
+                        status codes.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="template" type="TemplateType">
+                <xs:annotation>
+                    <xs:documentation>Renders Go text/template templates using current variable
+                        context.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="template_html" type="TemplateHtmlType">
+                <xs:annotation>
+                    <xs:documentation>Renders Go html/template templates with contextual HTML
+                        escaping.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="html_template" type="TemplateHtmlType">
+                <xs:annotation>
+                    <xs:documentation>Alias for template_html.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="file_save" type="FileSaveType">
+                <xs:annotation>
+                    <xs:documentation>Writes string payload or variable contents to disk.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="file_read" type="FileReadType">
+                <xs:annotation>
+                    <xs:documentation>Reads raw file content from disk into a target pipeline
+                        variable.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="excel_read" type="ExcelReadType">
+                <xs:annotation>
+                    <xs:documentation>Reads an Excel worksheet and converts rows into a JSON array
+                        variable.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="excel_write" type="ExcelWriteType">
+                <xs:annotation>
+                    <xs:documentation>Executes a database query and writes result sets directly into
+                        an Excel worksheet.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="xml_xpath" type="XmlXPathType">
+                <xs:annotation>
+                    <xs:documentation>Evaluates XPath expressions against XML files or variable
+                        sources.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="json_path" type="JsonPathType">
+                <xs:annotation>
+                    <xs:documentation>Evaluates JSONPath expressions against JSON files or variable
+                        sources.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="yaml_path" type="YamlPathType">
+                <xs:annotation>
+                    <xs:documentation>Evaluates path queries against YAML files or variable sources.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="hdfs" type="HDFSType">
+                <xs:annotation>
+                    <xs:documentation>Executes HDFS or WebHDFS filesystem operations (list, get, put, mkdir, delete, move, stat).</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="hadoop_job" type="HadoopJobType">
+                <xs:annotation>
+                    <xs:documentation>Submits and monitors an Apache Livy or YARN ResourceManager job.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="livy" type="HadoopJobType" />
+            <xs:element name="yarn_job" type="HadoopJobType" />
+            <xs:element name="lock" type="LockType">
+                <xs:annotation>
+                    <xs:documentation>Acquires a distributed mutual-exclusion lock before executing child steps.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="assert" type="AssertType">
+                <xs:annotation>
+                    <xs:documentation>Validates pipeline conditions and controls flow continuation,
+                        warning, or fallback branches.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:choice>
+    </xs:complexType>
+
+    <!-- RETRY POLICY ATTRIBUTES -->
+    <xs:attributeGroup name="RetryAttributes">
+        <xs:attribute name="retries" type="xs:nonNegativeInteger" use="optional" default="0">
+            <xs:annotation>
+                <xs:documentation>Maximum number of retry attempts on transient failure.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="retry_delay" type="xs:string" use="optional" default="500ms">
+            <xs:annotation>
+                <xs:documentation>Base delay between retry attempts (e.g. 500ms, 2s).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="retry_backoff" type="xs:string" use="optional" default="exponential">
+            <xs:annotation>
+                <xs:documentation>Backoff strategy: fixed, linear, or exponential.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="retry_max_delay" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Maximum delay cap between retries (e.g. 30s).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="retry_on" type="xs:string" use="optional" default="database,http,filesystem">
+            <xs:annotation>
+                <xs:documentation>Comma-separated error classes eligible for retry.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:attributeGroup>
+
+    <!-- KEY-VALUE SINGLE NODE -->
+    <xs:complexType name="KVType">
+        <xs:annotation>
+            <xs:documentation>Executes atomic Key-Value database operations (GET, PUT, DELETE, SCAN)
+                against target KV stores (bbolt, BadgerDB, Redis, etcd).</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier for execution tracking.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="required">
+                    <xs:annotation>
+                        <xs:documentation>Registered Key-Value database connection name.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="bucket" type="xs:string" use="optional" default="default">
+                    <xs:annotation>
+                        <xs:documentation>Bucket name (bbolt) or key prefix/namespace
+                            (BadgerDB/Redis/etcd). Defaults to 'default'.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="op" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>KV operation type: get, put, set, delete, del, scan, or
+                            list.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="operation" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for op.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="key" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Target record key string. Supports {{VarName}}
+                            interpolation.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="value" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Target record value payload for put/set operations.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="val" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for value.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Input variable containing dynamic command DSL text.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable name that stores retrieved values or execution
+                            output.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the KV step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- KEY-VALUE BULK STREAMING NODE -->
+    <xs:complexType name="KVBulkType">
+        <xs:annotation>
+            <xs:documentation>Streams bulk record sets between relational SQL databases and
+                Key-Value stores.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier for execution tracking.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="required">
+                    <xs:annotation>
+                        <xs:documentation>Source database handle executing the extraction query.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Destination Key-Value database handle (defaults to source
+                            db if omitted).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for target_db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="bucket" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Source bucket/namespace identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_bucket" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Destination bucket/namespace receiving streamed key/value
+                            pairs.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_table" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Destination table name when exporting Key-Value records
+                            into a relational SQL database.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="batch_size" type="xs:positiveInteger" use="optional"
+                    default="10000">
+                    <xs:annotation>
+                        <xs:documentation>Number of key-value records per transactional flush
+                            (defaults to 10,000).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable containing the source extraction SQL query
+                            string.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable that receives the count of written records.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the KV bulk streaming step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- ASSERT NODE -->
+    <xs:element name="assert" type="AssertType">
+        <xs:annotation>
+            <xs:documentation>Asserts variable state and defines fallback behavior on condition
+                failure.</xs:documentation>
+        </xs:annotation>
+    </xs:element>
+
+    <xs:complexType name="AssertType">
+        <xs:annotation>
+            <xs:documentation>Evaluates conditions against variables with halt, warn, continue, or
+                on_failure fallback blocks.</xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="on_failure" type="PipelineNodesType" minOccurs="0" maxOccurs="1">
+                <xs:annotation>
+                    <xs:documentation>Child nodes executed when the assertion condition fails.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+        </xs:sequence>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Unique step identifier.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="input_variable" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Variable name or expression evaluated for condition checking.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="equals" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Expected string value required to pass assertion.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="value" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for equals.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="operator" type="xs:string" use="optional" default="eq">
+            <xs:annotation>
+                <xs:documentation>Comparison operator (e.g., eq, ==, ne, !=).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="message" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Message emitted when assertion fails.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="on_failure" type="xs:string" use="optional" default="halt">
+            <xs:annotation>
+                <xs:documentation>Action on failure: halt (stops pipeline execution), warn/continue
+                    (logs and continues), or set_var.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="output_variable" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Variable set when assertion fails.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="fail_val" type="xs:string" use="optional" default="true">
+            <xs:annotation>
+                <xs:documentation>Value assigned to output_variable on failure (defaults to true).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Human-readable description of the assertion step.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- SCRIPT NODE -->
+    <xs:complexType name="ScriptType">
+        <xs:annotation>
+            <xs:documentation>Executes dynamic code in Go, Lua, Shell, PowerShell, Bash, or .NET
+                Script (CSX). Supports inline code (including &lt;![CDATA[...]]&gt; blocks),
+                external files via file_path, or dynamic variables via input_variable.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="language" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Script runtime (e.g., go, lua, shell, cmd, powershell,
+                            pwsh, bash, zsh, dotnet-script, csx).</xs:documentation>
+                    </xs:annotation>
+                    <xs:simpleType>
+                        <xs:restriction base="xs:string">
+                            <xs:enumeration value="go" />
+                            <xs:enumeration value="lua" />
+                            <xs:enumeration value="shell" />
+                            <xs:enumeration value="cmd" />
+                            <xs:enumeration value="powershell" />
+                            <xs:enumeration value="pwsh" />
+                            <xs:enumeration value="bash" />
+                            <xs:enumeration value="git-bash" />
+                            <xs:enumeration value="gitbash" />
+                            <xs:enumeration value="zsh" />
+                            <xs:enumeration value="ksh" />
+                            <xs:enumeration value="csh" />
+                            <xs:enumeration value="tcsh" />
+                            <xs:enumeration value="dash" />
+                            <xs:enumeration value="fish" />
+                            <xs:enumeration value="sh" />
+                            <xs:enumeration value="dotnet-script" />
+                            <xs:enumeration value="csx" />
+                        </xs:restriction>
+                    </xs:simpleType>
+                </xs:attribute>
+                <xs:attribute name="lang" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for language.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file_path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Path to an external script file to load and execute.
+                            Supports {{Variable}} interpolation.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file_path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file_path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable providing script body dynamically.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving stdout/stderr output.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of script action.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- HTTP CLIENT NODE -->
+    <xs:complexType name="HttpClientType">
+        <xs:annotation>
+            <xs:documentation>Sends HTTP requests with TLS, timeout, cookie, and proxy options.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="uri" type="xs:string" use="required">
+                    <xs:annotation>
+                        <xs:documentation>Endpoint URL. Supports {{VarName}} interpolation.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="url" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for uri.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="method" use="optional" default="GET">
+                    <xs:annotation>
+                        <xs:documentation>HTTP verb (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS).</xs:documentation>
+                    </xs:annotation>
+                    <xs:simpleType>
+                        <xs:restriction base="xs:string">
+                            <xs:enumeration value="GET" />
+                            <xs:enumeration value="POST" />
+                            <xs:enumeration value="PUT" />
+                            <xs:enumeration value="DELETE" />
+                            <xs:enumeration value="PATCH" />
+                            <xs:enumeration value="HEAD" />
+                            <xs:enumeration value="OPTIONS" />
+                            <xs:enumeration value="TRACE" />
+                            <xs:enumeration value="CONNECT" />
+                        </xs:restriction>
+                    </xs:simpleType>
+                </xs:attribute>
+                <xs:attribute name="data" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Request body payload. Supports variable interpolation and
+                            templating.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="headers" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Custom headers in Header: Value format.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="content_type" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Content-Type request header (e.g., application/json).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving response body text.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="status_code_var" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving integer HTTP status code (e.g., 200,
+                            404).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="status_code_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for status_code_var.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="status_var" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for status_code_var.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="status_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for status_code_var.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Total request timeout duration (e.g., 30s, 2m).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_redirects" type="xs:nonNegativeInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum redirect hops allowed.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="follow_redirects" type="xs:boolean" use="optional"
+                    default="true">
+                    <xs:annotation>
+                        <xs:documentation>Whether to follow HTTP redirects automatically.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="cookie_jar" type="xs:boolean" use="optional" default="false">
+                    <xs:annotation>
+                        <xs:documentation>Enables persistent in-memory cookie jar.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="proxy" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>HTTP/HTTPS proxy endpoint URL.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tls_insecure_skip_verify" type="xs:boolean" use="optional"
+                    default="false">
+                    <xs:annotation>
+                        <xs:documentation>Disables SSL/TLS certificate verification when true.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tls_handshake_timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum duration for TLS handshake negotiation.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tls_server_name" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Server name for TLS SNI extension.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tls_min_version" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Minimum accepted TLS version (e.g., 1.2, 1.3).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tls_max_version" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum accepted TLS version (e.g., 1.3).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="disable_keep_alives" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Disables HTTP keep-alives and connection reuse.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="disable_compression" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Disables Gzip transport compression.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_idle_conns" type="xs:nonNegativeInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum total idle connections across all hosts.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_idle_conns_per_host" type="xs:nonNegativeInteger"
+                    use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum idle connections per host.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_conns_per_host" type="xs:nonNegativeInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum concurrent connections per target host.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="idle_conn_timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Maximum duration an idle connection stays open.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="response_header_timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Timeout waiting for server response headers.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="expect_continue_timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Timeout for Expect: 100-continue headers.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_response_header_bytes" type="xs:long" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Limit on response header size in bytes.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="write_buffer_size" type="xs:nonNegativeInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Write buffer size in bytes.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="read_buffer_size" type="xs:nonNegativeInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Read buffer size in bytes.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="force_attempt_http2" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Forces HTTP/2 negotiation.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the HTTP request step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- GROUP NODE -->
+    <xs:complexType name="GroupType">
+        <xs:annotation>
+            <xs:documentation>Executes steps sequentially with optional condition checking and
+                transaction wrapping.</xs:documentation>
+        </xs:annotation>
+        <xs:complexContent>
+            <xs:extension base="PipelineNodesType">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique group identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="name" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for id.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable evaluated before executing child steps.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="equals" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Expected value required for execution.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="val" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="value" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="if_val" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="if_equals" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="condition" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Inline condition expression.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="cond" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for condition.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="transaction" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Wraps child steps in an atomic database transaction.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="session" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Pins a single database connection (*sql.Conn) across child steps so session-scoped temporary tables and session state persist.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="pin_connection" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for session.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="pin_conn" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for session.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="sticky" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for session.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tx" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for transaction.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Database connection name for the transaction or session group.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Transaction timeout or execution deadline duration (e.g.
+                            30s, 5m).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the group block.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:complexContent>
+    </xs:complexType>
+
+    <!-- PARALLEL NODE -->
+    <xs:complexType name="ParallelType">
+        <xs:annotation>
+            <xs:documentation>Executes child steps concurrently across worker threads with isolated
+                variable registries.</xs:documentation>
+        </xs:annotation>
+        <xs:complexContent>
+            <xs:extension base="PipelineNodesType">
+                <xs:attribute name="max_threads" type="xs:positiveInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Thread pool limit (defaults to 4).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="threads" type="xs:positiveInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for max_threads.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="concurrency" type="xs:positiveInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for max_threads.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the parallel block.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:complexContent>
+    </xs:complexType>
+
+    <!-- IF / CONDITIONAL NODE -->
+    <xs:complexType name="IfType">
+        <xs:annotation>
+            <xs:documentation>Evaluates boolean or string equality conditions to trigger then or
+                else sub-branches.</xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:element name="then" type="PipelineNodesType" minOccurs="0" maxOccurs="1">
+                <xs:annotation>
+                    <xs:documentation>Child nodes executed when condition evaluates to true.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <xs:element name="else" type="PipelineNodesType" minOccurs="0" maxOccurs="1">
+                <xs:annotation>
+                    <xs:documentation>Child nodes executed when condition evaluates to false.</xs:documentation>
+                </xs:annotation>
+            </xs:element>
+            <!-- Allows inline elements directly inside <if> -->
+            <xs:choice minOccurs="0" maxOccurs="unbounded">
+                <xs:element name="script" type="ScriptType" />
+                <xs:element name="sql" type="SqlType" />
+                <xs:element name="sql_bulk" type="SqlBulkType" />
+                <xs:element name="kv" type="KVType" />
+                <xs:element name="kv_bulk" type="KVBulkType" />
+                <xs:element name="group" type="GroupType" />
+                <xs:element name="parallel" type="ParallelType" />
+                <xs:element name="if" type="IfType" />
+                <xs:element name="foreach" type="ForEachType" />
+                <xs:element name="loop" type="ForEachType" />
+                <xs:element name="while" type="WhileType" />
+                <xs:element name="http_client" type="HttpClientType" />
+                <xs:element name="template" type="TemplateType" />
+                <xs:element name="template_html" type="TemplateHtmlType" />
+                <xs:element name="html_template" type="TemplateHtmlType" />
+                <xs:element name="file_save" type="FileSaveType" />
+                <xs:element name="file_read" type="FileReadType" />
+                <xs:element name="excel_read" type="ExcelReadType" />
+                <xs:element name="excel_write" type="ExcelWriteType" />
+                <xs:element name="xml_xpath" type="XmlXPathType" />
+                <xs:element name="json_path" type="JsonPathType" />
+                <xs:element name="yaml_path" type="YamlPathType" />
+                <xs:element name="assert" type="AssertType" />
+            </xs:choice>
+        </xs:sequence>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Unique step identifier.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="input_variable" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Variable evaluated for branch execution.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="equals" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Expected value required for true branch.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="val" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for equals.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="value" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for equals.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="if_val" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for equals.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="if_equals" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for equals.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="condition" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Inline expression evaluation.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="cond" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for condition.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the conditional branch.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- FOREACH / LOOP NODE -->
+    <xs:complexType name="ForEachType" mixed="true">
+        <xs:annotation>
+            <xs:documentation>Executes child nodes for each record returned by the driver SQL query,
+                mapping columns to variables. The driver query can be supplied as inline SQL text
+                inside the element body or via the input_variable attribute.</xs:documentation>
+        </xs:annotation>
+        <xs:sequence>
+            <xs:choice minOccurs="0" maxOccurs="unbounded">
+                <xs:element name="script" type="ScriptType" />
+                <xs:element name="sql" type="SqlType" />
+                <xs:element name="sql_bulk" type="SqlBulkType" />
+                <xs:element name="kv" type="KVType" />
+                <xs:element name="kv_bulk" type="KVBulkType" />
+                <xs:element name="group" type="GroupType" />
+                <xs:element name="parallel" type="ParallelType" />
+                <xs:element name="if" type="IfType" />
+                <xs:element name="foreach" type="ForEachType" />
+                <xs:element name="loop" type="ForEachType" />
+                <xs:element name="while" type="WhileType" />
+                <xs:element name="http_client" type="HttpClientType" />
+                <xs:element name="template" type="TemplateType" />
+                <xs:element name="template_html" type="TemplateHtmlType" />
+                <xs:element name="html_template" type="TemplateHtmlType" />
+                <xs:element name="file_save" type="FileSaveType" />
+                <xs:element name="file_read" type="FileReadType" />
+                <xs:element name="excel_read" type="ExcelReadType" />
+                <xs:element name="excel_write" type="ExcelWriteType" />
+                <xs:element name="xml_xpath" type="XmlXPathType" />
+                <xs:element name="json_path" type="JsonPathType" />
+                <xs:element name="yaml_path" type="YamlPathType" />
+                <xs:element name="assert" type="AssertType" />
+            </xs:choice>
+        </xs:sequence>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Unique step identifier.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="language" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Driver query language runtime (defaults to sql).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="lang" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for language.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="db" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Database handle executing the query driver.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="database" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Alias for db.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="input_variable" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Variable containing the driver query text.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="buffer" type="xs:boolean" use="optional" default="false">
+            <xs:annotation>
+                <xs:documentation>Opt-in in-memory buffering to read all rows up front (capped at
+                    100,000) and release the database connection/cursor early.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="mode" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Loop execution mode: 'stream' (default, constant O(1) memory for
+                    60M+ rows) or 'buffer' (pre-buffer up to 100k rows in memory).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="stream" type="xs:boolean" use="optional" default="true">
+            <xs:annotation>
+                <xs:documentation>Forces constant-memory streaming cursor mode (defaults to true).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of the foreach iteration.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- WHILE LOOP NODE -->
+    <xs:complexType name="WhileType">
+        <xs:annotation>
+            <xs:documentation>Executes child nodes repeatedly while a variable condition evaluates
+                to true.</xs:documentation>
+        </xs:annotation>
+        <xs:complexContent>
+            <xs:extension base="PipelineNodesType">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable evaluated before each iteration.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="equals" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Expected value required to continue loop execution.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="val" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="value" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="if_val" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="if_equals" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for equals.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="condition" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Inline condition expression.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="cond" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for condition.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_iterations" type="xs:positiveInteger" use="optional"
+                    default="1000">
+                    <xs:annotation>
+                        <xs:documentation>Infinite loop guard ceiling (defaults to 1000 iterations).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="max_loops" type="xs:positiveInteger" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for max_iterations.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the while loop.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:complexContent>
+    </xs:complexType>
+
+    <!-- TEMPLATE NODE -->
+    <xs:complexType name="TemplateType">
+        <xs:annotation>
+            <xs:documentation>Evaluates Go text/template files or inline text blocks with variable
+                bindings.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="name" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Template name identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Path to external template file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="engine" type="xs:string" use="optional" default="text">
+                    <xs:annotation>
+                        <xs:documentation>Template engine (defaults to text).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable that receives rendered string output.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="mode" type="xs:string" use="optional" default="text">
+                    <xs:annotation>
+                        <xs:documentation>Output logging mode: text or summary.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the template step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- HTML TEMPLATE NODE -->
+    <xs:complexType name="TemplateHtmlType">
+        <xs:annotation>
+            <xs:documentation>Evaluates Go html/template files with automatic HTML contextual
+                escaping.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="name" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Template name identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Path to external HTML template file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="engine" type="xs:string" use="optional" default="html">
+                    <xs:annotation>
+                        <xs:documentation>Template engine type (defaults to html).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving rendered HTML output.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="mode" type="xs:string" use="optional" default="text">
+                    <xs:annotation>
+                        <xs:documentation>Output logging mode: text or summary.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the HTML template step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- FILE SAVE NODE -->
+    <xs:complexType name="FileSaveType">
+        <xs:annotation>
+            <xs:documentation>Saves text content or variable data to disk file path.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Destination file path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="filename" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable containing text payload to write.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="append" type="xs:boolean" use="optional" default="false">
+                    <xs:annotation>
+                        <xs:documentation>Appends to existing file when true; overwrites when false.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of the file save step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- FILE READ NODE -->
+    <xs:complexType name="FileReadType">
+        <xs:annotation>
+            <xs:documentation>Reads file contents from disk into a target variable.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Source file path on disk.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="filename" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for file.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable name that stores file contents.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of file read step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- EXCEL READ/WRITE NODES -->
+    <xs:complexType name="ExcelReadType">
+        <xs:annotation>
+            <xs:documentation>Parses Excel sheet rows into a JSON array variable.</xs:documentation>
+        </xs:annotation>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Unique step identifier.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="file" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Target Excel file path (.xlsx).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="sheet" type="xs:string" use="optional" default="Sheet1">
+            <xs:annotation>
+                <xs:documentation>Sheet name to read (defaults to Sheet1).</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="header" type="xs:boolean" use="optional" default="true">
+            <xs:annotation>
+                <xs:documentation>Specifies if the first row contains column header keys.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="output_variable" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Variable receiving extracted JSON record string.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of Excel read step.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <xs:complexType name="ExcelWriteType">
+        <xs:annotation>
+            <xs:documentation>Executes database query and writes rows to an Excel workbook.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="required">
+                    <xs:annotation>
+                        <xs:documentation>Destination Excel file path (.xlsx).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="sheet" type="xs:string" use="optional" default="Sheet1">
+                    <xs:annotation>
+                        <xs:documentation>Target sheet name (defaults to Sheet1).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Database connection name executing source export query.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable containing the SQL query to execute.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of Excel write step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- XML XPATH NODE -->
+    <xs:complexType name="XmlXPathType">
+        <xs:annotation>
+            <xs:documentation>Evaluates XPath expressions against XML sources.</xs:documentation>
+        </xs:annotation>
+        <xs:attribute name="id" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Unique step identifier.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="file" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Source XML file path.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="input_variable" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Variable containing raw XML source.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="xpath" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>XPath expression to query.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="mode" type="xs:string" use="optional" default="text">
+            <xs:annotation>
+                <xs:documentation>Output formatting: text, xml, or json_array.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="output_variable" type="xs:string" use="required">
+            <xs:annotation>
+                <xs:documentation>Variable receiving XPath evaluation results.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="description" type="xs:string" use="optional">
+            <xs:annotation>
+                <xs:documentation>Description of XPath step.</xs:documentation>
+            </xs:annotation>
+        </xs:attribute>
+    </xs:complexType>
+
+    <!-- JSON PATH NODE -->
+    <xs:complexType name="JsonPathType">
+        <xs:annotation>
+            <xs:documentation>Evaluates JSONPath expressions against JSON sources.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Source JSON file path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable containing raw JSON source string.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>JSONPath query expression.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="jsonpath" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="mode" type="xs:string" use="optional" default="value">
+                    <xs:annotation>
+                        <xs:documentation>Output formatting: value (scalar), json, or json_array.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving extracted results.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of JSONPath step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- YAML PATH NODE -->
+    <xs:complexType name="YamlPathType">
+        <xs:annotation>
+            <xs:documentation>Evaluates path queries against YAML sources.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="file" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Source YAML file path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable containing raw YAML source string.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="path" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Path query expression.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="yamlpath" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for path.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="mode" type="xs:string" use="optional" default="value">
+                    <xs:annotation>
+                        <xs:documentation>Output mode: value, json, json_array, or yaml.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving path evaluation results.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of YAML path step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- SQL NODE -->
+    <xs:complexType name="SqlType">
+        <xs:annotation>
+            <xs:documentation>Executes standard SQL statements (DDL, DML, queries) on a database
+                handle.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Target database connection handle name.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable providing SQL query text.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving output logs or affected row counts.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Statement execution timeout duration (e.g. 30s, 45m).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of SQL step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- SQL BULK NODE -->
+    <xs:complexType name="SqlBulkType">
+        <xs:annotation>
+            <xs:documentation>Streams query results directly into a destination database table via
+                high-performance copy.</xs:documentation>
+        </xs:annotation>
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Unique step identifier.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Source database handle executing source extraction query.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_db" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Destination database connection name (defaults to source
+                            db).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_database" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Alias for target_db.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="target_table" type="xs:string" use="required">
+                    <xs:annotation>
+                        <xs:documentation>Destination table name receiving copied rows.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="batch_size" type="xs:string" use="optional"
+                    default="10000">
+                    <xs:annotation>
+                        <xs:documentation>Batch size per commit chunk (defaults to 10,000).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="input_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable supplying source query string.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="output_variable" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Variable receiving total streamed row count.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="tablock" type="xs:boolean" use="optional" default="true">
+                    <xs:annotation>
+                        <xs:documentation>Acquires table lock during SQL Server bulk copy for
+                            minimal logging.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="check_constraints" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Enforces table constraints during bulk insert when true.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="fire_triggers" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Triggers target table trigger execution during bulk insert
+                            when true.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="keep_nulls" type="xs:boolean" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Preserves explicit NULL values during copy when true.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="timeout" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Bulk copy operation timeout duration (e.g. 10m, 1h).</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attribute name="stage_store" type="xs:string" use="optional" />
+                <xs:attribute name="stage_prefix" type="xs:string" use="optional" />
+                <xs:attribute name="stage_format" type="xs:string" use="optional" />
+                <!-- end stage attrs -->
+                <xs:attribute name="description" type="xs:string" use="optional">
+                    <xs:annotation>
+                        <xs:documentation>Description of bulk SQL copy step.</xs:documentation>
+                    </xs:annotation>
+                </xs:attribute>
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- DISTRIBUTED LOCK NODE -->
+    <xs:complexType name="LockType">
+        <xs:annotation>
+            <xs:documentation>Executes child steps while holding a distributed lock on a registered database, Redis, or etcd store.</xs:documentation>
+        </xs:annotation>
+        <xs:complexContent>
+            <xs:extension base="PipelineNodesType">
+                <xs:attribute name="id" type="xs:string" use="optional" />
+                <xs:attribute name="name" type="xs:string" use="optional" />
+                <xs:attribute name="db" type="xs:string" use="required" />
+                <xs:attribute name="database" type="xs:string" use="optional" />
+                <xs:attribute name="key" type="xs:string" use="required" />
+                <xs:attribute name="timeout" type="xs:string" use="optional" />
+                <xs:attribute name="ttl" type="xs:string" use="optional" default="30s" />
+                <xs:attribute name="description" type="xs:string" use="optional" />
+            </xs:extension>
+        </xs:complexContent>
+    </xs:complexType>
+
+    <!-- HDFS / WEBHDFS NODE -->
+    <xs:complexType name="HDFSType">
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional" />
+                <xs:attribute name="db" type="xs:string" use="required" />
+                <xs:attribute name="database" type="xs:string" use="optional" />
+                <xs:attribute name="store" type="xs:string" use="optional" />
+                <xs:attribute name="op" type="xs:string" use="required" />
+                <xs:attribute name="operation" type="xs:string" use="optional" />
+                <xs:attribute name="remote_path" type="xs:string" use="optional" />
+                <xs:attribute name="path" type="xs:string" use="optional" />
+                <xs:attribute name="dest_path" type="xs:string" use="optional" />
+                <xs:attribute name="destination" type="xs:string" use="optional" />
+                <xs:attribute name="to" type="xs:string" use="optional" />
+                <xs:attribute name="local_path" type="xs:string" use="optional" />
+                <xs:attribute name="local_file" type="xs:string" use="optional" />
+                <xs:attribute name="file" type="xs:string" use="optional" />
+                <xs:attribute name="overwrite" type="xs:boolean" use="optional" default="true" />
+                <xs:attribute name="recursive" type="xs:boolean" use="optional" default="false" />
+                <xs:attribute name="output_variable" type="xs:string" use="optional" />
+                <xs:attribute name="timeout" type="xs:string" use="optional" />
+                <xs:attribute name="description" type="xs:string" use="optional" />
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+
+    <!-- HADOOP JOB (LIVY / YARN) NODE -->
+    <xs:complexType name="HadoopJobType">
+        <xs:simpleContent>
+            <xs:extension base="xs:string">
+                <xs:attribute name="id" type="xs:string" use="optional" />
+                <xs:attribute name="engine" type="xs:string" use="optional" default="livy" />
+                <xs:attribute name="mode" type="xs:string" use="optional" />
+                <xs:attribute name="url" type="xs:string" use="required" />
+                <xs:attribute name="uri" type="xs:string" use="optional" />
+                <xs:attribute name="endpoint" type="xs:string" use="optional" />
+                <xs:attribute name="auth" type="xs:string" use="optional" />
+                <xs:attribute name="user" type="xs:string" use="optional" />
+                <xs:attribute name="username" type="xs:string" use="optional" />
+                <xs:attribute name="password" type="xs:string" use="optional" />
+                <xs:attribute name="pass" type="xs:string" use="optional" />
+                <xs:attribute name="spn" type="xs:string" use="optional" />
+                <xs:attribute name="keytab" type="xs:string" use="optional" />
+                <xs:attribute name="ccache" type="xs:string" use="optional" />
+                <xs:attribute name="principal" type="xs:string" use="optional" />
+                <xs:attribute name="realm" type="xs:string" use="optional" />
+                <xs:attribute name="krb5_conf" type="xs:string" use="optional" />
+                <xs:attribute name="tls_insecure_skip_verify" type="xs:boolean" use="optional" />
+                <xs:attribute name="file" type="xs:string" use="optional" />
+                <xs:attribute name="class_name" type="xs:string" use="optional" />
+                <xs:attribute name="args" type="xs:string" use="optional" />
+                <xs:attribute name="conf" type="xs:string" use="optional" />
+                <xs:attribute name="queue" type="xs:string" use="optional" />
+                <xs:attribute name="name" type="xs:string" use="optional" />
+                <xs:attribute name="job_name" type="xs:string" use="optional" />
+                <xs:attribute name="wait" type="xs:boolean" use="optional" default="true" />
+                <xs:attribute name="poll_interval" type="xs:string" use="optional" default="3s" />
+                <xs:attribute name="timeout" type="xs:string" use="optional" default="30m" />
+                <xs:attribute name="output_variable" type="xs:string" use="optional" />
+                <xs:attribute name="job_id_var" type="xs:string" use="optional" />
+                <xs:attribute name="app_id_var" type="xs:string" use="optional" />
+                <xs:attribute name="description" type="xs:string" use="optional" />
+                <xs:attributeGroup ref="RetryAttributes" />
+            </xs:extension>
+        </xs:simpleContent>
+    </xs:complexType>
+</xs:schema>

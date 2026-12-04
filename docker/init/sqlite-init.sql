@@ -149,6 +149,13 @@ CREATE TABLE IF NOT EXISTS flow_pipeline_acl (
 CREATE INDEX IF NOT EXISTS ix_flow_pipeline_acl_target ON flow_pipeline_acl (target_type, target_name);
 CREATE INDEX IF NOT EXISTS ix_flow_pipeline_acl_principal ON flow_pipeline_acl (principal_type, principal_name);
 
+CREATE TABLE IF NOT EXISTS flow_locks (
+    lock_key    TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    acquired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at  DATETIME NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS flow_template_content (
     ID          INTEGER PRIMARY KEY AUTOINCREMENT,
     Type        TEXT     NOT NULL,

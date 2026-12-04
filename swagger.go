@@ -793,7 +793,7 @@ func buildOpenAPIComponents() map[string]any {
 					"type":        oaiEnumProp("string", artifactTypes, nil, "", "pipeline"),
 					"name":        oaiProp("string", "", "daily_etl"),
 					"description": oaiProp("string", "", "Daily ETL workflow"),
-					"content":     oaiProp("string", "", "<Flow><Node Name=\"Step1\">...</Node></Flow>"),
+					"content":     oaiProp("string", "", "<pipeline name=\"daily_etl\"><flow><template id=\"t1\" output_variable=\"msg\">hello</template></flow></pipeline>"),
 					"encrypted":   oaiProp("boolean", "", false),
 					"groups":      map[string]any{"type": "array", "items": oaiProp("string", "", "finance_pipelines")},
 				},

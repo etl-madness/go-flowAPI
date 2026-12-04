@@ -1,4 +1,25 @@
-# Release Notes — `go-flowAPI`
+# Release Notes — `go-flowAPI` (`v1.5.0`)
+
+## Release Notes (`v1.5.0`) — `flow v1.5.0` Engine Upgrade, Standardized Variable Attributes, XSD Bundle & Distributed Lock Table
+
+### Overview
+
+Version `v1.5.0` upgrades `go-flowAPI` to `github.com/etl-madness/flow v1.5.0` (`go 1.27`), bringing canonical `input_variable` / `output_variable` pipeline attribute enforcement, bundled `xsd/pipeline.xsd` and `xsd/options.xsd` schemas, distributed `<lock>` table support (`flow_locks`), and full AST telemetry coverage for `v1.4.8`–`v1.5.0` nodes:
+
+1. **Core Engine Upgrade to `github.com/etl-madness/flow v1.5.0` (`go.mod`, `xsd/pipeline.xsd`, `Dockerfile`)**:
+   - Upgraded `github.com/etl-madness/flow` from `v1.4.7` to `v1.5.0` (`go 1.27`), enforcing the standardized `input_variable` (input) and `output_variable` (output) XML attribute convention across all pipeline nodes in XSD and AST validation (`/api/v1/validate` and `/api/v1/execute`).
+   - Bundled the authoritative `xsd/pipeline.xsd` and `xsd/options.xsd` schemas in the repository and container runtime image (`/app/xsd/`).
+   - Inherited `flow v1.4.8`–`v1.5.0` capabilities including distributed `<lock>`, `<hdfs>`, `<hadoop_job>`, and Apache Hive / Impala / Trino drivers.
+
+2. **AST Telemetry & Distributed Lock Table Parity (`telemetry.go`, `tables.go`, `handlers.go`, `docker/init/*.sql`, `SCHEMA.md`)**:
+   - Extended `DatabaseSink.registerNodesRecursive` and `nodeIdentityFromAST` in `telemetry.go` to resolve database session identities and node kinds for `<lock>` (including nested `<lock>` children), `<hdfs>`, `<hadoop_job>`, `<kv>`, `<kv_bulk>`, and transactional `<group>` nodes.
+   - Added `TableLocks` (`dbo.flow_locks`, configurable via `-tables-config` / `flow.TableConfig.Locks`) to `tables.go`, `/api/v1/health`, `docker/init/{sqlite,postgres,sqlserver}-init.sql`, and `SCHEMA.md`.
+
+3. **OpenAPI Spec, Fixtures & `v1.5.0` Validation Suite (`product_version.json`, `swagger.go`, `datadir_test.go`, `v150_pipeline_test.go`)**:
+   - Updated `product_version.json` and OpenAPI `info.version` to `v1.5.0` with canonical `<pipeline>` XML examples.
+   - Migrated test fixtures to `input_variable` / `output_variable` and added `v150_pipeline_test.go` covering end-to-end execution, XSD validation against `xsd/pipeline.xsd`, legacy attribute rejection, and `TableLocks` configuration.
+
+---
 
 ## Release Notes (`v1.4.2`) — Windows / Active Directory Template Role Resolution Fix
 
