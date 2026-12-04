@@ -27,6 +27,7 @@ ENV PATH="$PATH:/root/.dotnet/tools"
 WORKDIR /app
 
 COPY --from=builder /out/go-flowAPI /app/go-flowAPI
+COPY xsd/ /app/xsd/
 COPY docker/init/ /app/docker/init/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

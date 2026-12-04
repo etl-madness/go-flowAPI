@@ -1,14 +1,16 @@
-# `go-flowAPI` — Orchestration, Artifact CRUD, Execution & Telemetry REST API (`v1.4.2`)
+# `go-flowAPI` — Orchestration, Artifact CRUD, Execution & Telemetry REST API (`v1.5.0`)
 
-> **Version:** `1.4.2` | **Core Engine:** `github.com/etl-madness/flow v1.4.7` | **OpenAPI 3.0.3:** `/api/v1/openapi.json` | **Swagger UI:** `/swagger/`  
-> **Companion Studio UI:** `FlowUI v1.4.2` | **Release Notes:** [`RELEASE_NOTES.md`](./RELEASE_NOTES.md) | **Online Docs:** [etl-madness.github.io/flow-docs](https://etl-madness.github.io/flow-docs/)
+> **Version:** `1.5.0` | **Core Engine:** `github.com/etl-madness/flow v1.5.0` | **OpenAPI 3.0.3:** `/api/v1/openapi.json` | **Swagger UI:** `/swagger/`  
+> **Companion Studio UI:** `FlowUI` | **Release Notes:** [`RELEASE_NOTES.md`](./RELEASE_NOTES.md) | **Online Docs:** [etl-madness.github.io/flow-docs](https://etl-madness.github.io/flow-docs/)
 
 **`go-flowAPI`** is the centralized REST and Server-Sent Events (SSE) API gateway for the **ETL Madness Flow Ecosystem**. It provides database-backed artifact CRUD and file upload (`pipelines`, `options`, `configs`), reusable non-runnable templates, synchronous and live-streaming pipeline execution with per-job sandboxed workspaces, granular user/group pipeline ACLs, cryptographic utilities, Active Directory Kerberos integration, and full audit/telemetry logging across **SQL Server, PostgreSQL, MySQL/MariaDB, SQLite, and Oracle**.
 
 ---
 
-## What's New in `v1.4.2`
+## What's New in `v1.5.0`
 
+- **Upgraded to `github.com/etl-madness/flow v1.5.0` & Standardized Variable Attributes (`input_variable` / `output_variable`)**: Enforces the canonical `v1.5.0` pipeline XML schema (`xsd/pipeline.xsd`, bundled in `/app/xsd/`) and AST validation across `/api/v1/validate` and `/api/v1/execute`, plus support for `<lock>`, `<hdfs>`, `<hadoop_job>`, and Apache Hive / Impala / Trino drivers.
+- **Distributed Lock Table (`TableLocks` / `flow_locks`) & Extended AST Telemetry (`telemetry.go`, `tables.go`)**: Exposes `TableLocks` (`dbo.flow_locks`) across `-tables-config`, `-print-ddl`, `/api/v1/health`, and `docker/init/*.sql`, and tracks database session identities and node telemetry for `<lock>`, `<hdfs>`, `<hadoop_job>`, `<kv>`, `<kv_bulk>`, and transactional `<group>` nodes.
 - **Windows / Active Directory Template Role Resolution Fix (`auth.go`)**: Fixed `AuthenticateWindowsIdentityWithPassword` so combinable `template-viewer` and `template-admin` capabilities are preserved across all matched Windows user and AD group entries instead of being stripped during base-role rank merging. Also supports standalone `template-viewer` / `template-admin` Windows/AD principals.
 - **Reusable Pipeline, Options & Config Templates (`/api/v1/templates`)**: Store non-runnable templates in `flow_template_content` with full authorship (`created_by`, `updated_by`) and timestamps (`created_at`, `updated_at`). Users only see their own templates by default unless granted `template-viewer` (view/instantiate all) or `template-admin` / `all` (full cross-user management). Instantiate any template into a live `pipeline`, `options`, or `config` via `POST /api/v1/templates/{id}/instantiate` with full pipeline ACL enforcement.
 - **Database Server Telemetry (`db_server`) & Cross-DB `sql_bulk` Tracking**: Captures `<server>/<database>` across all 5 database engines in `pipeline_runs`, `pipeline_events`, `/api/v1/health`, and `/api/v1/db/test`. Cross-database `<sql_bulk>` steps log both `source->target` database servers and `source->target` SPIDs, while `QueryPipelineRuns` falls back to the active logging DB server for legacy rows.

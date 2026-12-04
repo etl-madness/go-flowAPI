@@ -154,6 +154,7 @@ func (s *APIServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"pipeline_groups":        TablePipelineGroups,
 			"pipeline_group_members": TablePipelineGroupMembers,
 			"pipeline_acl":           TablePipelineACL,
+			"locks":                  TableLocks,
 		},
 	}
 	if len(userGroups) > 0 {

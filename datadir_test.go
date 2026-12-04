@@ -78,9 +78,9 @@ func TestExecutePipelineDataDirIsolationAndCleanup(t *testing.T) {
 	pipelineXML := `<?xml version="1.0" encoding="UTF-8"?>
 <flow>
   <file_save id="s1" file="input/seed.txt">seed-value</file_save>
-  <file_read id="r1" file="input/seed.txt" var="v_seed"/>
-  <script id="sh1" language="` + shellLang + `" output_var="v_cwd">` + shellCmd + `</script>
-  <file_read id="r2" file="out_sub/msg.txt" var="v_shell"/>
+  <file_read id="r1" file="input/seed.txt" output_variable="v_seed"/>
+  <script id="sh1" language="` + shellLang + `" output_variable="v_cwd">` + shellCmd + `</script>
+  <file_read id="r2" file="out_sub/msg.txt" output_variable="v_shell"/>
 </flow>`
 
 	ctx := context.WithValue(context.Background(), authUserContextKey, &APIUser{
@@ -165,7 +165,7 @@ func TestExecutePipelineDataDirConcurrentSameUser(t *testing.T) {
 			xmlDoc := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <flow>
   <file_save id="w" file="sub/val.txt">job-%d</file_save>
-  <file_read id="r" file="sub/val.txt" var="out"/>
+  <file_read id="r" file="sub/val.txt" output_variable="out"/>
 </flow>`, idx)
 			ctx := context.WithValue(context.Background(), authUserContextKey, &APIUser{
 				Username:   "U00001@RSYSLAB.COM",

@@ -193,6 +193,12 @@ func setupTestServer(t *testing.T) (*APIServer, *httptest.Server, *sql.DB) {
 			UpdatedAt   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE (Type, Name, CreatedBy)
 		)`,
+		`CREATE TABLE IF NOT EXISTS flow_locks (
+			lock_key    TEXT PRIMARY KEY,
+			owner_id    TEXT NOT NULL,
+			acquired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at  DATETIME NOT NULL
+		)`,
 	}
 
 	for _, stmt := range ddlStatements {

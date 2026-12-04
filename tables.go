@@ -42,6 +42,9 @@ var (
 	TablePipelineGroups       = ActiveTableConfig.Qualify(ActiveTableConfig.PipelineGroups)
 	TablePipelineGroupMembers = ActiveTableConfig.Qualify(ActiveTableConfig.PipelineGroupMembers)
 	TablePipelineACL          = ActiveTableConfig.Qualify(ActiveTableConfig.PipelineACL)
+
+	// Distributed Pipeline Execution Locks Table (flow v1.4.8+)
+	TableLocks = ActiveTableConfig.Qualify(ActiveTableConfig.Locks)
 )
 
 // ApplyTableConfig updates ActiveTableConfig and all package-level Table* variables.
@@ -64,6 +67,7 @@ func ApplyTableConfig(cfg flow.TableConfig) error {
 	TablePipelineGroups = cfg.Qualify(cfg.PipelineGroups)
 	TablePipelineGroupMembers = cfg.Qualify(cfg.PipelineGroupMembers)
 	TablePipelineACL = cfg.Qualify(cfg.PipelineACL)
+	TableLocks = cfg.Qualify(cfg.Locks)
 	return nil
 }
 

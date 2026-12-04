@@ -1,6 +1,6 @@
-# Database Schema Reference (`go-flowAPI v1.4.1`)
+# Database Schema Reference (`go-flowAPI v1.5.0`)
 
-`go-flowAPI` (`v1.4.1`) does **not** auto-migrate tables at startup. Provision the **13 required tables** (8 core artifact/template/telemetry/user tables + 5 granular group & pipeline ACL tables) in your target database using the DDL scripts below (or generate dialect-specific DDL with `go-flowAPI -print-ddl <dialect>`) before starting the API.
+`go-flowAPI` (`v1.5.0`) does **not** auto-migrate tables at startup. Provision the **14 tables** (9 core artifact/template/lock/telemetry/user tables + 5 granular group & pipeline ACL tables) in your target database using the DDL scripts below (or generate dialect-specific DDL with `go-flowAPI -print-ddl <dialect>`) before starting the API.
 
 ## Adjustable Schema & Table Variables (`tables.go`)
 
@@ -22,6 +22,7 @@ All table and schema paths are controlled via `flow.TableConfig` and variables i
 | `TablePipelineGroups` | `DefaultSchema + "flow_pipeline_groups"` | Stores logical pipeline groups (`name`, `description`, optional `name_pattern` glob) |
 | `TablePipelineGroupMembers` | `DefaultSchema + "flow_pipeline_group_members"` | Many-to-many mapping of pipelines to pipeline groups (`group_name`, `pipeline_name`) |
 | `TablePipelineACL` | `DefaultSchema + "flow_pipeline_acl"` | Granular user/group allow/deny ACL rules (`create`, `read`, `update`, `delete`, `execute`, `all`) per pipeline, pipeline group, or `*` |
+| `TableLocks` | `DefaultSchema + "flow_locks"` | Distributed lease locks (`lock_key`, `owner_id`, `acquired_at`, `expires_at`) for `<lock>` pipeline blocks (`flow v1.4.8+`) |
 
 ---
 
@@ -203,7 +204,16 @@ CREATE TABLE dbo.flow_pipeline_acl (
     CONSTRAINT CK_flow_pipeline_acl_effect         CHECK (effect IN ('allow', 'deny'))
 );
 
--- 13. Reusable Pipeline / Options / Config Templates Table (go-flowAPI v1.4.1+)
+-- 13. Distributed Pipeline Execution Locks Table (flow v1.4.8+)
+IF OBJECT_ID('dbo.flow_locks', 'U') IS NULL
+CREATE TABLE dbo.flow_locks (
+    lock_key    NVARCHAR(255) NOT NULL PRIMARY KEY,
+    owner_id    NVARCHAR(128) NOT NULL,
+    acquired_at DATETIME2     NOT NULL DEFAULT SYSUTCDATETIME(),
+    expires_at  DATETIME2     NOT NULL
+);
+
+-- 14. Reusable Pipeline / Options / Config Templates Table (go-flowAPI v1.4.1+)
 IF OBJECT_ID('dbo.flow_template_content', 'U') IS NULL
 CREATE TABLE dbo.flow_template_content (
     ID          INT IDENTITY(1,1) PRIMARY KEY,
@@ -374,6 +384,13 @@ CREATE TABLE IF NOT EXISTS dbo.flow_pipeline_acl (
     UNIQUE (principal_type, principal_name, target_type, target_name, effect)
 );
 
+CREATE TABLE IF NOT EXISTS dbo.flow_locks (
+    lock_key    VARCHAR(255) PRIMARY KEY,
+    owner_id    VARCHAR(128) NOT NULL,
+    acquired_at TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at  TIMESTAMPTZ  NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dbo.flow_template_content (
     ID          SERIAL       PRIMARY KEY,
     Type        VARCHAR(32)  NOT NULL,
@@ -540,6 +557,13 @@ CREATE TABLE IF NOT EXISTS flow_pipeline_acl (
     created_at     DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at     DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     UNIQUE KEY UQ_flow_pipeline_acl_rule (principal_type, principal_name, target_type, target_name, effect)
+);
+
+CREATE TABLE IF NOT EXISTS flow_locks (
+    lock_key    VARCHAR(255) PRIMARY KEY,
+    owner_id    VARCHAR(128) NOT NULL,
+    acquired_at DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    expires_at  DATETIME(6)  NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS flow_template_content (
@@ -710,6 +734,13 @@ CREATE TABLE IF NOT EXISTS flow_pipeline_acl (
     UNIQUE (principal_type, principal_name, target_type, target_name, effect)
 );
 
+CREATE TABLE IF NOT EXISTS flow_locks (
+    lock_key    TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    acquired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at  DATETIME NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS flow_template_content (
     ID          INTEGER PRIMARY KEY AUTOINCREMENT,
     Type        TEXT     NOT NULL,
@@ -874,6 +905,13 @@ CREATE TABLE flow_pipeline_acl (
     created_at     TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
     updated_at     TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
     CONSTRAINT UQ_flow_pipeline_acl_rule UNIQUE (principal_type, principal_name, target_type, target_name, effect)
+);
+
+CREATE TABLE flow_locks (
+    lock_key    VARCHAR2(255) PRIMARY KEY,
+    owner_id    VARCHAR2(128) NOT NULL,
+    acquired_at TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    expires_at  TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
 CREATE TABLE flow_template_content (
