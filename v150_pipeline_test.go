@@ -1,14 +1,103 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/etl-madness/flow"
 )
+
+func TestPipelineConditionExpressionsExecuteCorrectBranch(t *testing.T) {
+	xsdPath, err := filepath.Abs(filepath.Join("xsd", "pipeline.xsd"))
+	if err != nil {
+		t.Fatalf("filepath.Abs(xsd/pipeline.xsd): %v", err)
+	}
+	attributeEscaper := strings.NewReplacer("&", "&amp;", `<`, "&lt;", `"`, "&quot;")
+	srv, _, _ := setupTestServer(t)
+
+	tests := []struct {
+		name      string
+		condition string
+		vars      map[string]string
+		wantThen  bool
+	}{
+		{name: "greater than true", condition: "{{PendingRecords}} > 1000", vars: map[string]string{"PendingRecords": "1200"}, wantThen: true},
+		{name: "greater than boundary", condition: "{{PendingRecords}} > 1000", vars: map[string]string{"PendingRecords": "1000"}},
+		{name: "greater than or equal", condition: "{{PendingRecords}} >= {{Threshold}}", vars: map[string]string{"PendingRecords": "1000", "Threshold": "1000"}, wantThen: true},
+		{name: "less than true", condition: "{{PendingRecords}} < 1000", vars: map[string]string{"PendingRecords": "999"}, wantThen: true},
+		{name: "less than false", condition: "{{PendingRecords}} < 1000", vars: map[string]string{"PendingRecords": "1000"}},
+		{name: "less than or equal", condition: "{{PendingRecords}} <= {{Threshold}}", vars: map[string]string{"PendingRecords": "999", "Threshold": "999"}, wantThen: true},
+		{name: "equal", condition: "{{PendingRecords}} == 1000", vars: map[string]string{"PendingRecords": "1000"}, wantThen: true},
+		{name: "not equal", condition: "{{PendingRecords}} != 1000", vars: map[string]string{"PendingRecords": "999"}, wantThen: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			outFile := filepath.Join(t.TempDir(), "branch-output.txt")
+			pipelineXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<pipeline name="condition_expression">
+  <flow>
+    <if id="CheckCondition" condition="%s">
+      <then>
+        <file_save id="then_worker" file=%q>then</file_save>
+      </then>
+    </if>
+  </flow>
+</pipeline>`, attributeEscaper.Replace(tt.condition), filepath.ToSlash(outFile))
+
+			xmlPath := filepath.Join(t.TempDir(), "condition-pipeline.xml")
+			if err := os.WriteFile(xmlPath, []byte(pipelineXML), 0o600); err != nil {
+				t.Fatalf("write pipeline XML: %v", err)
+			}
+			if _, err := exec.LookPath("xmllint"); err == nil {
+				if err := flow.ValidateXSD(xmlPath, xsdPath); err != nil {
+					t.Fatalf("condition %q should satisfy pipeline.xsd: %v", tt.condition, err)
+				}
+			}
+
+			cfg, err := flow.ParseXMLConfig([]byte(pipelineXML))
+			if err != nil {
+				t.Fatalf("ParseXMLConfig: %v", err)
+			}
+			if len(cfg.FlowNodes) != 1 || cfg.FlowNodes[0].Kind != flow.NodeIf {
+				t.Fatalf("expected one if flow node, got %#v", cfg.FlowNodes)
+			}
+			if cfg.FlowNodes[0].IfVar != tt.condition {
+				t.Fatalf("parsed condition = %q, want %q", cfg.FlowNodes[0].IfVar, tt.condition)
+			}
+
+			resp, err := srv.ExecutePipeline(context.Background(), ExecutionRequest{
+				FileXML: pipelineXML,
+				Vars:    tt.vars,
+			}, nil)
+			if err != nil {
+				t.Fatalf("ExecutePipeline: %v", err)
+			}
+			if !strings.EqualFold(resp.Status, "succeeded") {
+				t.Fatalf("pipeline status = %q, want succeeded", resp.Status)
+			}
+
+			output, readErr := os.ReadFile(outFile)
+			if tt.wantThen {
+				if readErr != nil {
+					t.Fatalf("then branch did not execute for %q: %v", tt.condition, readErr)
+				}
+				if got := strings.TrimSpace(string(output)); got != "then" {
+					t.Fatalf("then branch output = %q, want %q", got, "then")
+				}
+			} else if !os.IsNotExist(readErr) {
+				t.Fatalf("then branch unexpectedly executed for %q; read error = %v", tt.condition, readErr)
+			}
+		})
+	}
+}
 
 func TestV150PipelineExecutionValidationAndLockTelemetry(t *testing.T) {
 	_, ts, _ := setupTestServer(t)

@@ -1,5 +1,10 @@
-# Release Notes — `go-flowAPI` (`v1.5.0`)
+# Release Notes — `go-flowAPI` (`v1.5.1`)
 
+## Release Notes (`v1.5.1`) — `flow v1.5.1` Engine Upgrade, Standardized Variable Attributes, XSD Bundle & Distributed Lock Table
+
+### Fixed 
+- Upgraded `github.com/etl-madness/flow` to `v1.5.1` to address minor bug fixes and improvements in `<if>` when using `condition` expressions such as ` evaluation for >, <, >=, <=, ==, and !=, including {{Variable}} interpolation.`.
+- 
 ## Release Notes (`v1.5.0`) — `flow v1.5.0` Engine Upgrade, Standardized Variable Attributes, XSD Bundle & Distributed Lock Table
 
 ### Overview
